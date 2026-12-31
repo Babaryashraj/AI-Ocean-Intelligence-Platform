@@ -1,0 +1,39 @@
+# Secrets & Local Environment
+.env
+*.env
+!.env.example
+!*/.env.example
+ocean_ca_bundle.pem
+*.local.pem
+
+# Python Virtual Environments & Caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Node / Vite Build
+node_modules/
+frontend/dist/
+*.log
+
+# Large Model Checkpoints & Weights (never commit to Git)
+models/**/*.pt
+models/**/*.pth
+models/**/*.safetensors
+models/**/*.bin
+models/**/*.onnx
+models/coral_bleaching/bioclip-2.5-vith14/
+
+# Runtime Outputs & Backups
+ai_service/outputs/*
+!ai_service/outputs/.gitkeep
+ai_service/_backups/
+ai_service/server.log
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

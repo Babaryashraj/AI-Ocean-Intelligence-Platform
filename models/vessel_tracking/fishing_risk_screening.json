@@ -1,0 +1,52 @@
+[
+    {
+        "event_id": "820a72afe126e7b0c00fd5e7d6069d28",
+        "vessel_name": "CAPESANTE",
+        "mmsi": "701006605",
+        "screening_status": "REVIEW_REQUIRED",
+        "risk_indicators": [
+            "No matching relevant public authorization"
+        ],
+        "is_illegal": null
+    },
+    {
+        "event_id": "afef8a604ae132351c76893bfd37e5fb",
+        "vessel_name": "ATLANTIC SURF III",
+        "mmsi": "701024000",
+        "screening_status": "REVIEW_REQUIRED",
+        "risk_indicators": [
+            "No matching relevant public authorization"
+        ],
+        "is_illegal": null
+    },
+    {
+        "event_id": "afead8a932e7e1ae726996a72eae0c46",
+        "vessel_name": "TALISMAN",
+        "mmsi": "701000947",
+        "screening_status": "REVIEW_REQUIRED",
+        "risk_indicators": [
+            "No matching relevant public authorization"
+        ],
+        "is_illegal": null
+    },
+    {
+        "event_id": "c227b34c49b38d0f10a93df9979e4b1d",
+        "vessel_name": "DUKAT",
+        "mmsi": "701006427",
+        "screening_status": "REVIEW_REQUIRED",
+        "risk_indicators": [
+            "No matching relevant public authorization"
+        ],
+        "is_illegal": null
+    },
+    {
+        "event_id": "3986c2cdd3b664be450bd3888533c464",
+        "vessel_name": "TANGO I",
+        "mmsi": "701006385",
+        "screening_status": "REVIEW_REQUIRED",
+        "risk_indicators": [
+            "No matching relevant public authorization"
+        ],
+        "is_illegal": null
+    }
+]

@@ -1,0 +1,57 @@
+[
+    {
+        "vessel_name": "CAPESANTE",
+        "mmsi": "701006605",
+        "flag": "ARG",
+        "indicators": [
+            "AUTHORIZATION_MISMATCH"
+        ],
+        "spatial_status": "NO_MATCH_IN_CHECKED_POLYGONS",
+        "assessment": "HIGH_PRIORITY_REVIEW",
+        "illegal_fishing_confirmed": false
+    },
+    {
+        "vessel_name": "ATLANTIC SURF III",
+        "mmsi": "701024000",
+        "flag": "ARG",
+        "indicators": [
+            "AUTHORIZATION_MISMATCH"
+        ],
+        "spatial_status": "NO_MATCH_IN_CHECKED_POLYGONS",
+        "assessment": "HIGH_PRIORITY_REVIEW",
+        "illegal_fishing_confirmed": false
+    },
+    {
+        "vessel_name": "TALISMAN",
+        "mmsi": "701000947",
+        "flag": "ARG",
+        "indicators": [
+            "AUTHORIZATION_MISMATCH"
+        ],
+        "spatial_status": "NO_MATCH_IN_CHECKED_POLYGONS",
+        "assessment": "HIGH_PRIORITY_REVIEW",
+        "illegal_fishing_confirmed": false
+    },
+    {
+        "vessel_name": "DUKAT",
+        "mmsi": "701006427",
+        "flag": "ARG",
+        "indicators": [
+            "AUTHORIZATION_MISMATCH"
+        ],
+        "spatial_status": "NO_MATCH_IN_CHECKED_POLYGONS",
+        "assessment": "HIGH_PRIORITY_REVIEW",
+        "illegal_fishing_confirmed": false
+    },
+    {
+        "vessel_name": "TANGO I",
+        "mmsi": "701006385",
+        "flag": "ARG",
+        "indicators": [
+            "AUTHORIZATION_MISMATCH"
+        ],
+        "spatial_status": "NO_MATCH_IN_CHECKED_POLYGONS",
+        "assessment": "HIGH_PRIORITY_REVIEW",
+        "illegal_fishing_confirmed": false
+    }
+]

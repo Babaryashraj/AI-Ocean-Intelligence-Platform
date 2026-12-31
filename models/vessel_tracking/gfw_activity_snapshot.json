@@ -1,0 +1,145 @@
+{
+    "source": "Global Fishing Watch",
+    "dataset": [
+        "public-global-fishing-events:v5.0"
+    ],
+    "date_range": {
+        "start": "2025-01-01",
+        "end": "2025-01-31"
+    },
+    "total_matching_events": 6540,
+    "events_retrieved": 5,
+    "retrieved_at": "2026-12-29T05:56:51.936975+00:00",
+    "records": [
+        {
+            "event_id": "820a72afe126e7b0c00fd5e7d6069d28",
+            "event_type": "fishing",
+            "start": "2024-12-17T23:35:39.000Z",
+            "end": "2025-01-01T09:15:08.000Z",
+            "vessel_id": "de8a03acd-dc6c-8e08-2867-24e55ffc0017",
+            "vessel_name": "CAPESANTE",
+            "mmsi": "701006605",
+            "flag": "ARG",
+            "latitude": -37.6326,
+            "longitude": -55.1213,
+            "average_speed_knots": 3.9798783324732097,
+            "total_distance_km": 2324.7362313957155,
+            "potential_risk": false,
+            "authorization_status": "not_matching_relevant_public_authorization",
+            "screening": {
+                "event_id": "820a72afe126e7b0c00fd5e7d6069d28",
+                "vessel_name": "CAPESANTE",
+                "mmsi": "701006605",
+                "screening_status": "REVIEW_REQUIRED",
+                "risk_indicators": [
+                    "No matching relevant public authorization"
+                ],
+                "is_illegal": null
+            }
+        },
+        {
+            "event_id": "afef8a604ae132351c76893bfd37e5fb",
+            "event_type": "fishing",
+            "start": "2024-12-29T02:47:32.000Z",
+            "end": "2025-01-01T17:15:12.000Z",
+            "vessel_id": "8e930bac5-594b-aa3f-081d-d12668819e1f",
+            "vessel_name": "ATLANTIC SURF III",
+            "mmsi": "701024000",
+            "flag": "ARG",
+            "latitude": -39.8247,
+            "longitude": -56.5506,
+            "average_speed_knots": 4.059296802705814,
+            "total_distance_km": 620.217526676595,
+            "potential_risk": false,
+            "authorization_status": "not_matching_relevant_public_authorization",
+            "screening": {
+                "event_id": "afef8a604ae132351c76893bfd37e5fb",
+                "vessel_name": "ATLANTIC SURF III",
+                "mmsi": "701024000",
+                "screening_status": "REVIEW_REQUIRED",
+                "risk_indicators": [
+                    "No matching relevant public authorization"
+                ],
+                "is_illegal": null
+            }
+        },
+        {
+            "event_id": "afead8a932e7e1ae726996a72eae0c46",
+            "event_type": "fishing",
+            "start": "2024-12-31T11:52:35.000Z",
+            "end": "2025-01-01T22:24:45.000Z",
+            "vessel_id": "0dd54dcdf-fb82-53e6-dfec-de7dbb7f42ee",
+            "vessel_name": "TALISMAN",
+            "mmsi": "701000947",
+            "flag": "ARG",
+            "latitude": -49.4595,
+            "longitude": -65.5288,
+            "average_speed_knots": 3.342555830564821,
+            "total_distance_km": 199.02470883337668,
+            "potential_risk": false,
+            "authorization_status": "not_matching_relevant_public_authorization",
+            "screening": {
+                "event_id": "afead8a932e7e1ae726996a72eae0c46",
+                "vessel_name": "TALISMAN",
+                "mmsi": "701000947",
+                "screening_status": "REVIEW_REQUIRED",
+                "risk_indicators": [
+                    "No matching relevant public authorization"
+                ],
+                "is_illegal": null
+            }
+        },
+        {
+            "event_id": "c227b34c49b38d0f10a93df9979e4b1d",
+            "event_type": "fishing",
+            "start": "2024-12-31T16:15:26.000Z",
+            "end": "2025-01-02T18:04:43.000Z",
+            "vessel_id": "3747942f9-91a3-7bd5-954f-bab4681551d9",
+            "vessel_name": "DUKAT",
+            "mmsi": "701006427",
+            "flag": "ARG",
+            "latitude": -49.4275,
+            "longitude": -65.7825,
+            "average_speed_knots": 3.196292949008467,
+            "total_distance_km": 266.49132377516156,
+            "potential_risk": false,
+            "authorization_status": "not_matching_relevant_public_authorization",
+            "screening": {
+                "event_id": "c227b34c49b38d0f10a93df9979e4b1d",
+                "vessel_name": "DUKAT",
+                "mmsi": "701006427",
+                "screening_status": "REVIEW_REQUIRED",
+                "risk_indicators": [
+                    "No matching relevant public authorization"
+                ],
+                "is_illegal": null
+            }
+        },
+        {
+            "event_id": "3986c2cdd3b664be450bd3888533c464",
+            "event_type": "fishing",
+            "start": "2025-01-01T01:46:12.000Z",
+            "end": "2025-01-01T02:52:11.000Z",
+            "vessel_id": "e6a870152-2883-10bf-8d72-6a23f1e5726a",
+            "vessel_name": "TANGO I",
+            "mmsi": "701006385",
+            "flag": "ARG",
+            "latitude": -49.5966,
+            "longitude": -65.9133,
+            "average_speed_knots": 0.733333345502615,
+            "total_distance_km": 0.9993254971112236,
+            "potential_risk": false,
+            "authorization_status": "not_matching_relevant_public_authorization",
+            "screening": {
+                "event_id": "3986c2cdd3b664be450bd3888533c464",
+                "vessel_name": "TANGO I",
+                "mmsi": "701006385",
+                "screening_status": "REVIEW_REQUIRED",
+                "risk_indicators": [
+                    "No matching relevant public authorization"
+                ],
+                "is_illegal": null
+            }
+        }
+    ]
+}

@@ -1,0 +1,42 @@
+[
+    {
+        "vessel_name": "CAPESANTE",
+        "mmsi": "701006605",
+        "latitude": -37.6326,
+        "longitude": -55.1213,
+        "protected_area_matches": [],
+        "spatial_status": "NO_MATCH_IN_CHECKED_POLYGONS"
+    },
+    {
+        "vessel_name": "ATLANTIC SURF III",
+        "mmsi": "701024000",
+        "latitude": -39.8247,
+        "longitude": -56.5506,
+        "protected_area_matches": [],
+        "spatial_status": "NO_MATCH_IN_CHECKED_POLYGONS"
+    },
+    {
+        "vessel_name": "TALISMAN",
+        "mmsi": "701000947",
+        "latitude": -49.4595,
+        "longitude": -65.5288,
+        "protected_area_matches": [],
+        "spatial_status": "NO_MATCH_IN_CHECKED_POLYGONS"
+    },
+    {
+        "vessel_name": "DUKAT",
+        "mmsi": "701006427",
+        "latitude": -49.4275,
+        "longitude": -65.7825,
+        "protected_area_matches": [],
+        "spatial_status": "NO_MATCH_IN_CHECKED_POLYGONS"
+    },
+    {
+        "vessel_name": "TANGO I",
+        "mmsi": "701006385",
+        "latitude": -49.5966,
+        "longitude": -65.9133,
+        "protected_area_matches": [],
+        "spatial_status": "NO_MATCH_IN_CHECKED_POLYGONS"
+    }
+]

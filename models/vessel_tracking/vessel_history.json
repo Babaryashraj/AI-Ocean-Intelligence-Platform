@@ -1,0 +1,30 @@
+{
+    "419000001": [
+        {
+            "mmsi": "419000001",
+            "latitude": 18.95,
+            "longitude": 72.85,
+            "speed_knots": 8.2,
+            "course_degrees": 180.0,
+            "timestamp": "2026-12-29T10:00:00"
+        },
+        {
+            "mmsi": "419000001",
+            "latitude": 19.05,
+            "longitude": 72.95,
+            "speed_knots": 9.0,
+            "course_degrees": 185.0,
+            "timestamp": "2026-12-29T11:00:00"
+        }
+    ],
+    "419000002": [
+        {
+            "mmsi": "419000002",
+            "latitude": 19.1,
+            "longitude": 73.0,
+            "speed_knots": 7.5,
+            "course_degrees": 90.0,
+            "timestamp": "2026-12-29T10:30:00"
+        }
+    ]
+}
