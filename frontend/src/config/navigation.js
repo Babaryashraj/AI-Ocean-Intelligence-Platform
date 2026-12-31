@@ -1,7 +1,9 @@
 import {
   Activity,
   Anchor,
+  Bot,
   CloudLightning,
+  Database,
   Droplets,
   Fish,
   FileText,
@@ -63,6 +65,8 @@ export const NAVIGATION_GROUPS = [
     items: [
       { to: '/environmental-intelligence', label: 'Environmental Intelligence', icon: ScanSearch },
       { to: '/ai-report-center', label: 'AI Report Center', icon: FileText },
+      { to: '/marine-guide', label: 'MarineGuide AI', icon: Bot },
+      { to: '/data-ingestion', label: 'Data Ingestion', icon: Database },
       { to: '/government-submissions', label: 'Government Submissions', icon: Send },
       { to: '/case-tracking', label: 'Case Tracking', icon: History },
     ],
@@ -76,6 +80,12 @@ export const NAVIGATION_GROUPS = [
       { to: '/government/apply', label: 'Government organization', icon: Building2, auth: 'any' },
       { to: '/government/activate', label: 'Officer activation', icon: Building2, auth: 'guest' },
       { to: '/portal', label: 'My portal', icon: Users, auth: 'authenticated' },
+      {
+        to: '/government',
+        label: 'Government portal',
+        icon: Building2,
+        roles: ['government_admin', 'government_officer', 'field_officer', 'resolution_verifier', 'platform_admin'],
+      },
       { to: '/admin/organizations', label: 'Organization review', icon: Building2, roles: ['platform_admin'] },
     ],
   },

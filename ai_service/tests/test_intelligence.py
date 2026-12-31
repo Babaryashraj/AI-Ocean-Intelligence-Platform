@@ -13,7 +13,6 @@ from fastapi.testclient import TestClient
 AI_SERVICE_DIR = Path(__file__).resolve().parents[1]
 if str(AI_SERVICE_DIR) not in sys.path:
     sys.path.insert(0, str(AI_SERVICE_DIR))
-os.environ["LAZY_LOAD_MODELS"] = "true"
 
 from gemini_service import GeminiProvider, ProviderError, generate_narrative
 from intelligence_schemas import NarrativeOutput
@@ -51,6 +50,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.delenv("MONGODB_URI", raising=False)
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.delenv("OCEAN_CA_BUNDLE", raising=False)
+    monkeypatch.setattr(main, "LAZY_LOAD_MODELS", True)
     monkeypatch.setattr(gemini_service, "GEMINI_API_KEY", "")
     monkeypatch.setattr(intelligence_router, "GEMINI_API_KEY", "")
     with TestClient(main.app) as test_client:
@@ -108,7 +108,7 @@ def test_bounded_retry_only_for_temporary_provider_error(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "dummy-for-mock")
     monkeypatch.setattr(gemini_service, "GEMINI_MAX_RETRIES", 2)
     sleeps = []
-    monkeypatch.setattr(gemini_service.time, "sleep", lambda s: sleeps.append(s))
+    monkeypatch.setattr(gemini_service, "_sleep", lambda s: sleeps.append(s))
 
     class Temporary(Exception):
         status_code = 503
@@ -148,7 +148,7 @@ def test_bounded_retry_only_for_temporary_provider_error(monkeypatch):
         response = FakeResp()
 
     rl_sleeps = []
-    monkeypatch.setattr(gemini_service.time, "sleep", lambda s: rl_sleeps.append(s))
+    monkeypatch.setattr(gemini_service, "_sleep", lambda s: rl_sleeps.append(s))
     class Flaky429(FakeProvider):
         calls = 0
         def generate(self, prompt, response_model):
@@ -179,7 +179,7 @@ def test_bounded_retry_only_for_temporary_provider_error(monkeypatch):
     class APITimeoutError(Exception):
         pass
     to_sleeps = []
-    monkeypatch.setattr(gemini_service.time, "sleep", lambda s: to_sleeps.append(s))
+    monkeypatch.setattr(gemini_service, "_sleep", lambda s: to_sleeps.append(s))
     with pytest.raises(ProviderError, match="timed out") as to_exc:
         generate_narrative("", [], provider=FakeProvider(error=APITimeoutError("Request timed out")))
     assert to_exc.value.status_code == 504

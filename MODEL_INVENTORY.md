@@ -15,7 +15,15 @@ No model architecture, weights, checkpoint, preprocessing, label map, or inferen
 - CoralscapesV2 has 96 label IDs, 0–95 (including `unlabeled`); it is not a 10-class model. The number of classes present varies by image.
 - Training-time band order / normalization metadata for the bundled HAB checkpoint is not present in the checkpoint state dict or workspace. The current service reads the 10 GeoTIFF bands in file order and divides values by 10,000; this is an unverified training preprocessing assumption and requires source training config to validate.
 
-## Core Trained Checkpoints & Sample Assets (SHA-256 Verified)
+## Imported Container Audit Notice (2026-12-30 — Batch 2/3)
+
+- **Checkpoint presence in this container:** All trained weight files (`*.pt`, `*.pth`, `*.safetensors`) are excluded by `.gitignore` and are **not present** in this imported workspace. The SHA-256 hashes in the table below come from the historical Windows author inspection (`C:\Users\YASHRAJ\Desktop\...`) and were **not** re-verified here.
+- **Sample inputs present in this container:** `ai_service/debris.jpg`, `ai_service/tests/samples/fathomnet_benthic_sample.jpg`, `models/oil_spill/sentinel1_oil_test.tif`, and `models/HAB/sentinel2_hab_test.tif` are present; live 6-model inference could **not** execute here because model weights and Python ML dependencies (`pip`/`pytest`/`torch`) are absent.
+- **No model changes:** Batch 2, Batch 3, and the Consolidated Final Implementation made no edits to model architectures, checkpoints, preprocessing, or label maps.
+- **Orchestration & live audit API:** `ai_service/routers/model_orchestration_router.py` exposes `GET /api/v1/models/inventory?verify_sha256=`, `GET /api/v1/models/readiness`, and admin-only `POST /api/v1/models/{model_key}/probe`, surfacing real-time checkpoint presence, optional cached SHA-256 verification, and separate honest Module 9 coral disease status (`not_implemented_model_not_selected`).
+- **Loader honesty & strict validation (2026-12-30):** `/api/health`, `/api/v1/coral-bleaching/health`, and `/api/v1/marine-animals/health` never report `"loaded"` solely because checkpoint files exist; unloaded checkpoints under `LAZY_LOAD_MODELS=true` report `"not_loaded"`. `load_marine_animals_model()` strictly verifies `model.names` contains 29 classes before marking `"loaded"`, and `_record_failed()` now logs the full traceback. `ai_service/scripts/audit_connectivity.py` verifies Module 5 LoRA, BioCLIP base weights, and Module 10 YOLO11x SHA-256 hashes locally on the host.
+
+## Core Trained Checkpoints & Sample Assets (Historical Windows Author SHA-256)
 
 | Module | File Path | Size (Bytes / MB) | Architecture / Type | SHA-256 |
 | --- | --- | --- | --- | --- |

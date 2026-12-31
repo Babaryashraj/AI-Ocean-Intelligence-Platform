@@ -108,6 +108,15 @@ BLEACHING_PREPROCESS: Any = None
 BLEACHING_META: Dict[str, Any] = {}
 MARINE_ANIMAL_CLASSES: List[str] = []
 REGISTERED_ROUTERS: List[str] = []
+DB_STATUS: Dict[str, Any] = {
+    "configured": False,
+    "backend": "unknown",
+    "connected": False,
+    "status": "not_checked",
+    "error_type": None,
+    "error_detail": None,
+    "indexes": {},
+}
 
 
 # ------------------------------------------------------------------
@@ -141,7 +150,7 @@ def _record_failed(key: str, path: Path, architecture: str, error: Exception) ->
         "loaded_at": None,
         "error": msg,
     }
-    logger.error("Model '%s' failed to load: %s", key, msg)
+    logger.error("Model '%s' failed to load: %s", key, msg, exc_info=(type(error), error, error.__traceback__))
 
 
 def load_marine_model() -> None:
@@ -269,8 +278,13 @@ def load_marine_animals_model() -> None:
         if not path.is_file():
             raise FileNotFoundError(f"Checkpoint not found: {path.name}")
         model = YOLO(str(path))
+        if not getattr(model, "names", None):
+            raise RuntimeError("YOLO11x checkpoint contains no class mapping (model.names is empty).")
+        classes = [str(model.names[i]).strip() for i in sorted(model.names.keys())]
+        if len(classes) != 29:
+            raise RuntimeError(f"Expected 29 MBARI benthic classes in checkpoint, found {len(classes)}.")
         MODELS["marine_animals"] = model
-        MARINE_ANIMAL_CLASSES = [model.names[i] for i in sorted(model.names.keys())]
+        MARINE_ANIMAL_CLASSES = classes
         _record_loaded("marine_animals", path, arch, started)
         MODEL_DETAILS["marine_animals"]["num_classes"] = len(MARINE_ANIMAL_CLASSES)
         MODEL_DETAILS["marine_animals"]["license"] = "CC-BY-4.0"
@@ -333,27 +347,36 @@ def load_all_models() -> None:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    global DB_STATUS
     ca_bundle = configure_tls_environment()
     logger.info("Strict TLS CA bundle configured (custom=%s).", bool(os.environ.get("OCEAN_CA_BUNDLE", "").strip()))
-    if os.environ.get("MONGODB_URI", "").strip():
-        try:
-            from storage import ensure_location_indexes
-            ensure_location_indexes()
-            logger.info("MongoDB incident 2dsphere index is ready.")
-        except Exception as exc:
-            logger.warning("MongoDB location index unavailable (%s). Location queries may be unavailable.", type(exc).__name__)
-        try:
-            from identity_router import ensure_identity_indexes
-            ensure_identity_indexes()
-            logger.info("MongoDB identity indexes are ready.")
-        except Exception as exc:
-            logger.warning("MongoDB identity indexes unavailable (%s). Identity persistence remains unavailable.", type(exc).__name__)
-        try:
-            from portal_router import ensure_portal_indexes
-            ensure_portal_indexes()
-            logger.info("MongoDB portal indexes are ready.")
-        except Exception as exc:
-            logger.warning("MongoDB portal indexes unavailable (%s).", type(exc).__name__)
+    from storage import check_mongo_health
+
+    db_health = check_mongo_health(timeout_ms=5000)
+    db_health["indexes"] = {}
+    if db_health["configured"]:
+        if db_health["connected"]:
+            for label, fn_import in (
+                ("location_index", lambda: __import__("storage", fromlist=["ensure_location_indexes"]).ensure_location_indexes()),
+                ("identity_indexes", lambda: __import__("identity_router", fromlist=["ensure_identity_indexes"]).ensure_identity_indexes()),
+                ("portal_indexes", lambda: __import__("portal_router", fromlist=["ensure_portal_indexes"]).ensure_portal_indexes()),
+            ):
+                try:
+                    fn_import()
+                    db_health["indexes"][label] = "ready"
+                    logger.info("MongoDB %s ready.", label)
+                except Exception as exc:
+                    db_health["indexes"][label] = f"failed ({type(exc).__name__})"
+                    logger.warning("MongoDB %s unavailable (%s: %s).", label, type(exc).__name__, str(exc)[:200])
+        else:
+            logger.warning(
+                "MongoDB unreachable on startup (%s: %s). Skipping index initialization; identity/portal routes remain fail-closed.",
+                db_health.get("error_type"),
+                db_health.get("error_detail"),
+            )
+            for label in ("location_index", "identity_indexes", "portal_indexes"):
+                db_health["indexes"][label] = "skipped_db_unavailable"
+    DB_STATUS = db_health
     try:
         from identity_service import identity_configuration_warnings
         for warning in identity_configuration_warnings():
@@ -364,7 +387,20 @@ async def lifespan(_app: FastAPI):
         logger.info("LAZY_LOAD_MODELS=true — deferring model load until first inference request.")
     else:
         load_all_models()
+    try:
+        from ingestion_router import start_scheduler
+
+        sched = start_scheduler()
+        logger.info("Ingestion scheduler initialized (enabled=%s, running=%s, interval=%ss).", sched.get("enabled"), sched.get("running"), sched.get("interval_seconds"))
+    except Exception as exc:
+        logger.warning("Ingestion scheduler startup skipped (%s).", type(exc).__name__)
     yield
+    try:
+        from ingestion_router import stop_scheduler
+
+        stop_scheduler(timeout=3.0)
+    except Exception as exc:
+        logger.warning("Ingestion scheduler shutdown warning (%s).", type(exc).__name__)
     logger.info("Shutting down AI Ocean Intelligence API.")
 
 
@@ -401,7 +437,10 @@ async def request_observability(request, call_next):
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-        if request.url.path.startswith("/api/v1/identity") or request.url.path.startswith("/api/v1/portal"):
+        if any(
+            request.url.path.startswith(prefix)
+            for prefix in ("/api/v1/identity", "/api/v1/portal", "/api/v1/government", "/api/v1/marineguide", "/api/v1/ingestion")
+        ):
             response.headers["Cache-Control"] = "no-store"
             response.headers["Pragma"] = "no-cache"
         logger.info(
@@ -553,37 +592,128 @@ def home():
     }
 
 
-@app.get("/api/health")
-def health():
-    core_keys = ("marine_debris", "oil_spill", "hab", "coral_reef")
-    ext_keys = ("coral_bleaching", "marine_animals")
-    core_loaded = sum(1 for k in core_keys if STATUS.get(k) == "loaded")
-    ext_loaded = sum(1 for k in ext_keys if STATUS.get(k) == "loaded")
-    total_core = len(core_keys)
-    if core_loaded == total_core:
-        overall = "healthy"
-    elif core_loaded > 0:
-        overall = "partial"
-    else:
+CORE_MODEL_KEYS = ("marine_debris", "oil_spill", "hab", "coral_reef")
+EXTENDED_MODEL_KEYS = ("coral_bleaching", "marine_animals")
+
+
+def _model_checkpoint_status(key: str) -> Tuple[bool, bool]:
+    """Return (primary_checkpoint_present, all_required_assets_present)."""
+    if key == "marine_debris":
+        ok = MARINE_DEBRIS_MODEL_PATH.is_file()
+        return ok, ok
+    if key == "oil_spill":
+        ok = OIL_SPILL_MODEL_PATH.is_file()
+        return ok, ok
+    if key == "hab":
+        ok = HAB_MODEL_PATH.is_file()
+        return ok, ok
+    if key == "coral_reef":
+        ok = CORAL_REEF_MODEL_DIR.is_dir() and (CORAL_REEF_MODEL_DIR / "model.safetensors").is_file()
+        return ok, ok
+    if key == "coral_bleaching":
+        ckpt = CORAL_BLEACHING_MODEL_PATH.is_file()
+        base_ok = (
+            (CORAL_BLEACHING_BASE_DIR / "open_clip_model.safetensors").is_file()
+            and (CORAL_BLEACHING_BASE_DIR / "open_clip_config.json").is_file()
+        )
+        return ckpt, (ckpt and base_ok)
+    if key == "marine_animals":
+        ok = MARINE_ANIMALS_MODEL_PATH.is_file()
+        return ok, ok
+    return False, False
+
+
+def _single_model_status(key: str) -> str:
+    """Return honest runtime status without claiming unloaded checkpoints are loaded."""
+    if key in MODELS and STATUS.get(key) == "loaded":
+        return "loaded"
+    recorded = STATUS.get(key, "")
+    if recorded.startswith("unavailable"):
+        return recorded
+    _ckpt_present, assets_ready = _model_checkpoint_status(key)
+    if not assets_ready:
+        return "checkpoint_missing"
+    return "not_loaded"
+
+
+def _compute_health_payload(db_health: Dict[str, Any]) -> Dict[str, Any]:
+    all_keys = CORE_MODEL_KEYS + EXTENDED_MODEL_KEYS
+    model_states = {k: _single_model_status(k) for k in all_keys}
+    core_loaded = sum(1 for k in CORE_MODEL_KEYS if model_states[k] == "loaded")
+    ext_loaded = sum(1 for k in EXTENDED_MODEL_KEYS if model_states[k] == "loaded")
+    core_ready = sum(1 for k in CORE_MODEL_KEYS if model_states[k] in ("loaded", "not_loaded"))
+    ext_ready = sum(1 for k in EXTENDED_MODEL_KEYS if model_states[k] in ("loaded", "not_loaded"))
+    failed_count = sum(1 for s in model_states.values() if s.startswith("unavailable"))
+    missing_count = sum(1 for s in model_states.values() if s == "checkpoint_missing")
+
+    db_configured = bool(db_health.get("configured"))
+    db_connected = bool(db_health.get("connected"))
+    db_failed = db_configured and not db_connected
+
+    any_available = (core_loaded + ext_loaded) > 0 or (core_ready + ext_ready) > 0
+
+    if db_failed or not any_available:
         overall = "degraded"
+    elif failed_count == 0 and core_loaded == len(CORE_MODEL_KEYS) and ext_loaded == len(EXTENDED_MODEL_KEYS):
+        overall = "healthy"
+    elif (
+        LAZY_LOAD_MODELS
+        and failed_count == 0
+        and missing_count == 0
+        and core_ready == len(CORE_MODEL_KEYS)
+        and ext_ready == len(EXTENDED_MODEL_KEYS)
+    ):
+        overall = "ready_lazy"
+    else:
+        overall = "partial"
+
+    try:
+        from ingestion_router import get_scheduler_status
+
+        sched_status = get_scheduler_status()
+    except Exception:
+        sched_status = {"enabled": False, "running": False}
 
     return {
         "status": overall,
         "device": DEVICE,
-        "models": STATUS,
+        "models": model_states,
         "model_details": MODEL_DETAILS,
         "summary": {
             "core_models_loaded": core_loaded,
-            "core_models_expected": total_core,
+            "core_models_ready": core_ready,
+            "core_models_expected": len(CORE_MODEL_KEYS),
             "extended_models_loaded": ext_loaded,
-            "extended_models_expected": len(ext_keys),
+            "extended_models_ready": ext_ready,
+            "extended_models_expected": len(EXTENDED_MODEL_KEYS),
+            "models_failed": failed_count,
+            "models_missing_assets": missing_count,
             "lazy_load_enabled": LAZY_LOAD_MODELS,
             "gfw_token_configured": has_env("GFW_API_TOKEN"),
             "imd_credentials_configured": has_env("IMD_JWT_TOKEN") and has_env("IMD_API_KEY"),
-            "mongodb_configured": has_env("MONGODB_URI"),
+            "mongodb_configured": db_configured,
+            "mongodb_connected": db_connected,
+            "mongodb_status": db_health.get("status", "unknown"),
+            "ingestion_scheduler_running": bool(sched_status.get("running")),
         },
+        "database": db_health,
+        "ingestion_scheduler": sched_status,
         "routers": REGISTERED_ROUTERS,
     }
+
+
+@app.get("/api/health")
+def health(check_db: bool = Query(default=False, description="Re-ping MongoDB when true")):
+    global DB_STATUS
+    db_health = DB_STATUS
+    if check_db or db_health.get("status") == "not_checked":
+        from storage import check_mongo_health
+
+        fresh = check_mongo_health(timeout_ms=3000)
+        fresh["indexes"] = dict(DB_STATUS.get("indexes") or {})
+        DB_STATUS = fresh
+        db_health = fresh
+    return _compute_health_payload(db_health)
 
 
 @app.get("/api/outputs/{filename}")
@@ -1023,11 +1153,15 @@ REGISTERED_ROUTERS.append("/api/v1/illegal-fishing (snapshots & mpa-reference)")
 
 @app.get("/api/v1/coral-bleaching/health")
 def coral_bleaching_health():
-    base_present = (CORAL_BLEACHING_BASE_DIR / "open_clip_model.safetensors").is_file()
+    base_present = (
+        (CORAL_BLEACHING_BASE_DIR / "open_clip_model.safetensors").is_file()
+        and (CORAL_BLEACHING_BASE_DIR / "open_clip_config.json").is_file()
+    )
     loaded = "coral_bleaching" in MODELS
     return {
         "module": "Coral Bleaching Detection",
-        "status": "loaded" if loaded else STATUS.get("coral_bleaching", "unavailable"),
+        "status": _single_model_status("coral_bleaching"),
+        "lazy_load_enabled": LAZY_LOAD_MODELS,
         "model": "BioCLIP 2.5 ViT-H/14 ReefNet Bleaching LoRA",
         "source_repo": "TsinghuaCorals/bioclip-2.5-reefnet-bleaching-lora",
         "base_model": "imageomics/bioclip-2.5-vith14",
@@ -1082,7 +1216,8 @@ def marine_animals_health():
     loaded = "marine_animals" in MODELS
     return {
         "module": "Marine Animal Detection",
-        "status": "loaded" if loaded else STATUS.get("marine_animals", "unavailable"),
+        "status": _single_model_status("marine_animals"),
+        "lazy_load_enabled": LAZY_LOAD_MODELS,
         "model": "FathomNet 2025 MBARI Benthic Supercategory Object Detector (YOLO11x)",
         "source_repo": "FathomNet/2025-MBARI-Benthic-Supercategory-Object-Detector",
         "license": "CC-BY-4.0",
@@ -1184,3 +1319,29 @@ from portal_router import router as portal_router
 
 app.include_router(portal_router)
 REGISTERED_ROUTERS.append("/api/v1/portal")
+
+from government_router import router as government_router
+
+app.include_router(government_router)
+REGISTERED_ROUTERS.append("/api/v1/government")
+
+from routers.location_router import router as location_router
+
+app.include_router(location_router)
+REGISTERED_ROUTERS.append("/api/v1/location")
+
+from marineguide_router import router as marineguide_router
+
+app.include_router(marineguide_router)
+REGISTERED_ROUTERS.append("/api/v1/marineguide")
+
+from ingestion_router import router as ingestion_router
+
+app.include_router(ingestion_router)
+REGISTERED_ROUTERS.append("/api/v1/ingestion")
+
+from routers.model_orchestration_router import router as model_orchestration_router
+
+app.include_router(model_orchestration_router)
+REGISTERED_ROUTERS.append("/api/v1/models")
+

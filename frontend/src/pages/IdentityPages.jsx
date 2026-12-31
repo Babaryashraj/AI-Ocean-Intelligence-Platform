@@ -11,6 +11,9 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { useIdentity } from '../identity/IdentityContext.jsx';
+import { governmentService } from '../services/governmentService.js';
+import PublicResearcherPortalPage from './PublicResearcherPortalPage.jsx';
+import GovernmentPortalPage from './GovernmentPortalPage.jsx';
 
 const cardClass =
   'mx-auto max-w-2xl rounded-xl border border-ocean-700 bg-ocean-900/90 p-6 sm:p-8 shadow-lg';
@@ -949,16 +952,16 @@ export function ProtectedPortalPage() {
   if (!user) return null;
 
   const role = user.role;
-  const labelByRole = {
-    public_user: 'Public User Portal',
-    researcher: 'Researcher Portal',
-    government_admin: 'Government Administration Portal',
-    government_officer: 'Government Officer Portal',
-    field_officer: 'Field Operations Portal',
-    resolution_verifier: 'Resolution Verification Portal',
-    platform_admin: 'Platform Administration Portal',
-  };
+  const isPublicOrResearcher = role === 'public_user' || role === 'researcher';
   const isGov = role.startsWith('government_') || role === 'field_officer' || role === 'resolution_verifier';
+
+  if (isPublicOrResearcher) {
+    return <PublicResearcherPortalPage />;
+  }
+
+  if (isGov) {
+    return <GovernmentPortalPage />;
+  }
 
   return (
     <div className={wideCardClass}>
@@ -975,39 +978,23 @@ export function ProtectedPortalPage() {
                   Email verified
                 </span>
               )}
-              {user.organization?.pilot_label && (
-                <span className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-amber-300">
-                  Pilot organization
-                </span>
-              )}
             </div>
             <h1 className="mt-2 text-2xl font-semibold text-ice-100">
-              {labelByRole[role] || 'Account Portal'}
+              Platform Administration Portal
             </h1>
             <p className="mt-1 text-sm text-ice-300">
               Welcome, <span className="font-medium text-ice-100">{user.full_name}</span> ({user.email}).
             </p>
-            {user.organization && (
-              <p className="mt-1 text-xs text-amber-200">
-                Organization: {user.organization.department_name} ({user.organization.district},{' '}
-                {user.organization.state}) — Pilot account; no official government partnership is implied.
-              </p>
-            )}
-            {user.researcher_profile && (
-              <p className="mt-1 text-xs text-ice-300">
-                Research affiliation: {user.researcher_profile.institution} —{' '}
-                {user.researcher_profile.research_domain} (affiliation status:{' '}
-                <span className="text-amber-300">{user.researcher_profile.verification_status}</span>)
-              </p>
-            )}
           </div>
-          <div className="flex items-center gap-2">
-            {role === 'platform_admin' && (
-              <Link className={primaryBtnClass} to="/admin/organizations">
-                <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-                Organization Review
-              </Link>
-            )}
+          <div className="flex flex-wrap items-center gap-2">
+            <Link className={primaryBtnClass} to="/admin/organizations">
+              <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+              Organization Review
+            </Link>
+            <Link className={secondaryBtnClass} to="/government">
+              <Building2 className="h-3.5 w-3.5" aria-hidden="true" />
+              Government Case Queue
+            </Link>
             <button
               type="button"
               className={secondaryBtnClass}
@@ -1022,12 +1009,6 @@ export function ProtectedPortalPage() {
           </div>
         </div>
       </section>
-
-      {(role === 'public_user' || role === 'researcher') && (
-        <OwnedRecordsPanel request={request} user={user} />
-      )}
-
-      {isGov && <GovernmentPortalPanel request={request} user={user} />}
 
       <ProfileEditor user={user} request={request} onUpdated={refreshUser} />
 
@@ -1047,12 +1028,18 @@ export function ProtectedPortalPage() {
 }
 
 export function PlatformAdminConsolePage() {
-  const { request } = useIdentity();
+  const { request, token } = useIdentity();
   const [filter, setFilter] = useState('pending_review');
   const [orgs, setOrgs] = useState([]);
+  const [verifiedOrgs, setVerifiedOrgs] = useState([]);
+  const [unroutedIncidents, setUnroutedIncidents] = useState([]);
   const [auditLogs, setAuditLogs] = useState([]);
   const [reasonByOrg, setReasonByOrg] = useState({});
   const [inviteByOrg, setInviteByOrg] = useState({});
+  const [geoByOrg, setGeoByOrg] = useState({});
+  const [geoNoteByOrg, setGeoNoteByOrg] = useState({});
+  const [routeTargetByInc, setRouteTargetByInc] = useState({});
+  const [routeReasonByInc, setRouteReasonByInc] = useState({});
   const [feedback, setFeedback] = useState({ kind: '', message: '' });
   const [loading, setLoading] = useState(true);
 
@@ -1060,18 +1047,34 @@ export function PlatformAdminConsolePage() {
     setLoading(true);
     try {
       const qs = filter === 'all' ? '' : `?status=${filter}`;
-      const [orgRes, logRes] = await Promise.all([
+      const [orgRes, verifiedRes, logRes, unroutedRes] = await Promise.all([
         request(`/organizations${qs}`),
+        request('/organizations?status=verified'),
         request('/audit-logs?limit=40'),
+        token
+          ? governmentService.listCases(token, { routing_status: 'manual_routing_required' }).catch(() => ({ incidents: [] }))
+          : Promise.resolve({ incidents: [] }),
       ]);
-      setOrgs(orgRes.organizations || []);
+      const loadedOrgs = orgRes.organizations || [];
+      setOrgs(loadedOrgs);
+      setVerifiedOrgs(verifiedRes.organizations || []);
       setAuditLogs(logRes.audit_logs || []);
+      setUnroutedIncidents((unroutedRes.incidents || []).filter((inc) => !inc.assigned_organization_id));
+      setGeoByOrg((prev) => {
+        const next = { ...prev };
+        for (const o of loadedOrgs) {
+          if (o.jurisdiction && next[o.id] === undefined) {
+            next[o.id] = JSON.stringify(o.jurisdiction, null, 2);
+          }
+        }
+        return next;
+      });
     } catch (err) {
       setFeedback({ kind: 'error', message: err.message });
     } finally {
       setLoading(false);
     }
-  }, [request, filter]);
+  }, [request, filter, token]);
 
   useEffect(() => {
     load();
@@ -1120,6 +1123,48 @@ export function PlatformAdminConsolePage() {
       });
       setFeedback({ kind: 'success', message: `Organization admin invited (email: ${res.delivery_status}).` });
       setInviteByOrg((p) => ({ ...p, [org.id]: { full_name: '', email: '' } }));
+    } catch (err) {
+      setFeedback({ kind: 'error', message: err.message });
+    }
+  };
+
+  const saveJurisdiction = async (org) => {
+    setFeedback({ kind: '', message: '' });
+    let parsed;
+    try {
+      parsed = JSON.parse(geoByOrg[org.id] || '');
+    } catch {
+      setFeedback({ kind: 'error', message: 'Invalid GeoJSON syntax. Provide a valid Polygon or MultiPolygon JSON object.' });
+      return;
+    }
+    try {
+      await governmentService.setOrganizationJurisdiction(
+        org.id,
+        {
+          type: parsed?.type,
+          coordinates: parsed?.coordinates,
+          source_note: geoNoteByOrg[org.id] || undefined,
+        },
+        token
+      );
+      setFeedback({ kind: 'success', message: `GeoJSON jurisdiction verified and saved for ${org.department_name}.` });
+      await load();
+    } catch (err) {
+      setFeedback({ kind: 'error', message: err.message });
+    }
+  };
+
+  const routeIncident = async (inc) => {
+    const organizationId = routeTargetByInc[inc.id];
+    const reason = (routeReasonByInc[inc.id] || '').trim();
+    if (!organizationId || reason.length < 4) {
+      setFeedback({ kind: 'error', message: 'Select a verified organization and provide a routing reason (min 4 characters).' });
+      return;
+    }
+    try {
+      await governmentService.manuallyRouteIncident(inc.id, { organization_id: organizationId, reason }, token);
+      setFeedback({ kind: 'success', message: `Incident ${inc.id} manually routed.` });
+      await load();
     } catch (err) {
       setFeedback({ kind: 'error', message: err.message });
     }
@@ -1197,32 +1242,115 @@ export function PlatformAdminConsolePage() {
                 )}
 
                 {org.verification_status === 'verified' && (
-                  <div className="mt-3 flex flex-wrap items-center gap-2">
-                    <input
-                      className={`${inputClass} max-w-[180px]`}
-                      placeholder="Admin full name"
-                      value={inviteByOrg[org.id]?.full_name || ''}
-                      onChange={(e) =>
-                        setInviteByOrg((p) => ({ ...p, [org.id]: { ...p[org.id], full_name: e.target.value } }))
-                      }
-                    />
-                    <input
-                      className={`${inputClass} max-w-[220px]`}
-                      type="email"
-                      placeholder="Admin official email"
-                      value={inviteByOrg[org.id]?.email || ''}
-                      onChange={(e) =>
-                        setInviteByOrg((p) => ({ ...p, [org.id]: { ...p[org.id], email: e.target.value } }))
-                      }
-                    />
-                    <button type="button" className={secondaryBtnClass} onClick={() => inviteAdmin(org)}>
-                      Invite org admin
-                    </button>
+                  <div className="mt-3 space-y-3 border-t border-ocean-700/60 pt-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        className={`${inputClass} max-w-[180px]`}
+                        placeholder="Admin full name"
+                        value={inviteByOrg[org.id]?.full_name || ''}
+                        onChange={(e) =>
+                          setInviteByOrg((p) => ({ ...p, [org.id]: { ...p[org.id], full_name: e.target.value } }))
+                        }
+                      />
+                      <input
+                        className={`${inputClass} max-w-[220px]`}
+                        type="email"
+                        placeholder="Admin official email"
+                        value={inviteByOrg[org.id]?.email || ''}
+                        onChange={(e) =>
+                          setInviteByOrg((p) => ({ ...p, [org.id]: { ...p[org.id], email: e.target.value } }))
+                        }
+                      />
+                      <button type="button" className={secondaryBtnClass} onClick={() => inviteAdmin(org)}>
+                        Invite org admin
+                      </button>
+                    </div>
+                    <div className="space-y-2 rounded-lg border border-ocean-700 bg-ocean-900/60 p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-medium text-ice-200">GeoJSON Jurisdiction Boundary</span>
+                        <span
+                          className={`rounded border px-2 py-0.5 font-mono text-[10px] ${
+                            org.jurisdiction_verified
+                              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+                              : 'border-amber-500/40 bg-amber-500/10 text-amber-200'
+                          }`}
+                        >
+                          {org.jurisdiction
+                            ? org.jurisdiction_verified
+                              ? 'verified'
+                              : 'unverified boundary'
+                            : 'not configured'}
+                        </span>
+                      </div>
+                      <input
+                        className={inputClass}
+                        placeholder="Source note / reference document"
+                        value={geoNoteByOrg[org.id] ?? org.jurisdiction_source_note ?? ''}
+                        onChange={(e) => setGeoNoteByOrg((p) => ({ ...p, [org.id]: e.target.value }))}
+                      />
+                      <textarea
+                        className={`${inputClass} min-h-[100px] font-mono text-[11px]`}
+                        placeholder='{"type":"Polygon","coordinates":[[[73.7,15.3],[74.0,15.3],[74.0,15.6],[73.7,15.6],[73.7,15.3]]]}'
+                        value={geoByOrg[org.id] || ''}
+                        onChange={(e) => setGeoByOrg((p) => ({ ...p, [org.id]: e.target.value }))}
+                      />
+                      <button type="button" className={secondaryBtnClass} onClick={() => saveJurisdiction(org)}>
+                        Verify &amp; save GeoJSON boundary
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
             ))}
           </div>
+        )}
+      </section>
+
+      <section className={sectionClass}>
+        <h2 className="text-base font-semibold text-ice-100">
+          Manual Incident Routing Queue ({unroutedIncidents.length})
+        </h2>
+        <p className="mt-1 text-xs text-ice-400">
+          Incidents that did not match a single verified GeoJSON jurisdiction polygon require explicit manual routing.
+        </p>
+        {unroutedIncidents.length === 0 ? (
+          <p className="mt-3 text-xs text-ice-400">No unrouted incidents waiting for manual assignment.</p>
+        ) : (
+          <ul className="mt-3 space-y-3 text-xs">
+            {unroutedIncidents.map((inc) => (
+              <li key={inc.id} className="rounded-lg border border-ocean-700 bg-ocean-950/60 p-3 space-y-2">
+                <div>
+                  <p className="font-semibold text-ice-100">{inc.title}</p>
+                  <p className="font-mono text-[10px] text-ice-400">
+                    {inc.id} · {inc.category_label || inc.category} · {inc.location?.district || '—'}, {inc.location?.state || '—'}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    className={`${inputClass} max-w-[240px]`}
+                    value={routeTargetByInc[inc.id] || ''}
+                    onChange={(e) => setRouteTargetByInc((p) => ({ ...p, [inc.id]: e.target.value }))}
+                  >
+                    <option value="">Select verified organization…</option>
+                    {verifiedOrgs.map((vo) => (
+                      <option key={vo.id} value={vo.id}>
+                        {vo.department_name} ({vo.district}, {vo.state})
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    className={`${inputClass} max-w-xs`}
+                    placeholder="Routing reason (min 4 chars)"
+                    value={routeReasonByInc[inc.id] || ''}
+                    onChange={(e) => setRouteReasonByInc((p) => ({ ...p, [inc.id]: e.target.value }))}
+                  />
+                  <button type="button" className={primaryBtnClass} onClick={() => routeIncident(inc)}>
+                    Route incident
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
         )}
       </section>
 

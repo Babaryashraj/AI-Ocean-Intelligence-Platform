@@ -30,10 +30,10 @@ OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
 def get_cors_origins() -> List[str]:
     raw = os.environ.get(
         "CORS_ORIGINS",
-        "http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173",
+        "http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173",
     )
     origins = [origin.strip() for origin in raw.split(",") if origin.strip()]
-    return origins or ["http://localhost:5173"]
+    return origins or ["http://localhost:3000"]
 
 
 CORS_ORIGINS: List[str] = get_cors_origins()

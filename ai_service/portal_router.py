@@ -27,7 +27,7 @@ import numpy as np
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
-from PIL import Image
+from PIL import ExifTags, Image
 from pydantic import BaseModel, Field, field_validator
 from rasterio.io import MemoryFile
 
@@ -35,9 +35,11 @@ from config import MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, OUTPUTS_DIR
 from gemini_service import ProviderError, generate_narrative
 from identity_router import (
     GOVERNMENT_ROLES,
+    _incident_in_org_scope,
     _jurisdiction_matches,
     current_user,
     enforce_identity_rate_limit,
+    find_matching_organizations,
     require_roles,
 )
 from identity_service import (
@@ -216,7 +218,16 @@ class PortalLocationInput(BaseModel):
     latitude: float = Field(ge=-90, le=90)
     longitude: float = Field(ge=-180, le=180)
     crs: str = "EPSG:4326"
-    location_source: Literal["user_selected", "device_gps", "exif", "satellite", "geotiff", "external"] = "user_selected"
+    location_source: Literal[
+        "user_selected",
+        "map_click",
+        "manual",
+        "device_gps",
+        "exif",
+        "satellite",
+        "geotiff",
+        "external",
+    ] = "user_selected"
     accuracy_meters: float | None = Field(default=None, ge=0, le=1_000_000)
     state: str | None = Field(default=None, max_length=120)
     district: str | None = Field(default=None, max_length=120)
@@ -373,6 +384,55 @@ def _append_history(
     return entry
 
 
+def _auto_route_incident(incident: dict[str, Any]) -> dict[str, Any]:
+    """Route an incident to a verified organization only when configured jurisdiction matches.
+
+    Prefers verified GeoJSON polygon boundaries. Never invents official boundaries or contacts.
+    """
+    loc = incident.get("location") or {}
+    matches = find_matching_organizations(
+        loc.get("latitude"),
+        loc.get("longitude"),
+        loc.get("state"),
+        loc.get("district"),
+        active_store=store,
+    )
+    if len(matches) == 1:
+        matched_org = matches[0]["organization"]
+        method = matches[0]["routing_method"]
+        incident["assigned_organization_id"] = matched_org["id"]
+        incident["assigned_organization_name"] = matched_org.get("department_name")
+        incident["routing_method"] = method
+        incident["routing_status"] = "routed"
+        incident["jurisdiction_verified"] = method == "geojson_polygon"
+        incident["routed_at"] = _now_iso()
+        incident["routing_candidates"] = [
+            {
+                "organization_id": matched_org["id"],
+                "department_name": matched_org.get("department_name"),
+                "routing_method": method,
+            }
+        ]
+    elif len(matches) > 1:
+        incident["routing_status"] = "manual_routing_required"
+        incident["routing_method"] = "ambiguous_multiple_matches"
+        incident["jurisdiction_verified"] = False
+        incident["routing_candidates"] = [
+            {
+                "organization_id": m["organization"]["id"],
+                "department_name": m["organization"].get("department_name"),
+                "routing_method": m["routing_method"],
+            }
+            for m in matches
+        ]
+    else:
+        incident["routing_status"] = "manual_routing_required"
+        incident["routing_method"] = "no_verified_boundary_match"
+        incident["jurisdiction_verified"] = False
+        incident["routing_candidates"] = []
+    return incident
+
+
 def _can_view_incident(incident: dict[str, Any], user: dict[str, Any]) -> bool:
     if incident.get("owner_user_id") == user["id"]:
         return True
@@ -382,8 +442,7 @@ def _can_view_incident(incident: dict[str, Any], user: dict[str, Any]) -> bool:
     if role in GOVERNMENT_ROLES and user.get("organization_id"):
         org = store.get("organizations", user["organization_id"])
         if org and org.get("verification_status") == "verified":
-            loc = incident.get("location") or {}
-            if role == "government_admin" and _jurisdiction_matches(org, loc.get("state"), loc.get("district")):
+            if role == "government_admin" and _incident_in_org_scope(org, incident):
                 return True
             if (
                 incident.get("assigned_organization_id") == user["organization_id"]
@@ -484,7 +543,28 @@ def lookup_location(
     district: str | None = Query(default=None, max_length=120),
     _user: dict[str, Any] = Depends(current_user),
 ):
-    """Validate EPSG:4326 point and return honest jurisdiction + maintained authority suggestions."""
+    """Validate EPSG:4326 point and return verified org matches (when configured) + maintained authority suggestions."""
+    matched_orgs = []
+    verified_by_polygon = False
+    try:
+        matches = find_matching_organizations(latitude, longitude, state, district, active_store=store)
+        for m in matches:
+            org = m["organization"]
+            if m["routing_method"] == "geojson_polygon":
+                verified_by_polygon = True
+            matched_orgs.append(
+                {
+                    "organization_id": org["id"],
+                    "department_name": org.get("department_name"),
+                    "organization_type": org.get("organization_type"),
+                    "state": org.get("state"),
+                    "district": org.get("district"),
+                    "routing_method": m["routing_method"],
+                    "pilot_label": bool(org.get("pilot_label", True)),
+                }
+            )
+    except StorageUnavailable:
+        matched_orgs = []
     return {
         "geojson": {"type": "Point", "coordinates": [longitude, latitude]},
         "crs": "EPSG:4326",
@@ -495,9 +575,14 @@ def lookup_location(
             "supplied_district": district,
         },
         "jurisdiction": {
-            "verified": False,
-            "status": "manual_verification_required",
-            "note": "Official coastal/marine jurisdiction boundaries are not bundled in this platform. Confirm competent authority manually.",
+            "verified": verified_by_polygon,
+            "status": "geojson_polygon_matched" if verified_by_polygon else ("metadata_match_only" if matched_orgs else "manual_verification_required"),
+            "matched_organizations": matched_orgs,
+            "note": (
+                "Matched administrator-configured GeoJSON boundary."
+                if verified_by_polygon
+                else "No verified GeoJSON boundary matched this coordinate. Confirm competent authority manually."
+            ),
         },
         "authority_suggestions": _match_authorities_for_category(category),
     }
@@ -539,7 +624,8 @@ def portal_dashboard(user: dict[str, Any] = Depends(current_user)):
         recent_activity: list[dict[str, Any]] = []
         for inc_id in incident_ids[:20]:
             entries = store.list_where("incident_status_history", {"incident_id": inc_id}, limit=5)
-            recent_activity.extend(entries)
+            public_entries = [e for e in entries if e.get("public_visible", True) is not False]
+            recent_activity.extend(public_entries)
         recent_activity.sort(key=lambda e: str(e.get("created_at", "")), reverse=True)
 
         notifs = store.list_where("notifications", {"user_id": user["id"]}, limit=50)
@@ -631,15 +717,33 @@ def create_portal_incident(
             "created_at": now_iso,
             "updated_at": now_iso,
         }
+        if initial_status == "submitted":
+            doc["submitted_at"] = now_iso
+            _auto_route_incident(doc)
         store.save("incidents", doc)
         _append_history(
             incident_id,
             new_status=initial_status,
             previous_status=None,
             actor=user,
-            comment="Incident created via portal." if initial_status == "draft" else "Incident created and submitted.",
+            comment=(
+                "Incident created via portal."
+                if initial_status == "draft"
+                else (
+                    f"Incident created and routed to {doc.get('assigned_organization_name')} ({doc.get('routing_method')})."
+                    if doc.get("assigned_organization_id")
+                    else "Incident created and submitted (manual authority routing required)."
+                )
+            ),
         )
-        _audit("portal_incident_created", actor_user_id=user["id"], target_id=incident_id, status=initial_status, category=payload.category)
+        _audit(
+            "portal_incident_created",
+            actor_user_id=user["id"],
+            target_id=incident_id,
+            status=initial_status,
+            category=payload.category,
+            routing_status=doc.get("routing_status"),
+        )
         if initial_status == "submitted":
             _notify_user(
                 user["id"],
@@ -729,10 +833,17 @@ def get_portal_incident(incident_id: str, user: dict[str, Any] = Depends(current
         attachments = store.list_where("evidence_attachments", {"incident_id": incident_id}, limit=100)
         evidence = store.list_where("model_evidence", {"incident_id": incident_id}, limit=100)
         history = store.list_where("incident_status_history", {"incident_id": incident_id}, limit=200)
+        is_reviewer = user.get("role") in (GOVERNMENT_ROLES | {"platform_admin"})
+        if not is_reviewer:
+            history = [entry for entry in history if entry.get("public_visible", True) is not False]
         history.sort(key=lambda e: str(e.get("created_at", "")), reverse=True)
+        remarks = incident.get("official_remarks") or []
+        if not is_reviewer:
+            remarks = [r for r in remarks if r.get("public_visible", True) is not False]
         reports = store.list_where("environmental_reports", {"incident_id": incident_id}, limit=50)
         return {
             **incident,
+            "official_remarks": remarks,
             "attachments": attachments,
             "evidence": evidence,
             "history": history,
@@ -813,9 +924,25 @@ def submit_portal_incident(
         incident["state"] = "submitted"
         incident["submitted_at"] = _now_iso()
         incident["updated_at"] = incident["submitted_at"]
+        _auto_route_incident(incident)
         store.save("incidents", incident)
-        _append_history(incident_id, new_status="submitted", previous_status=current, actor=user, comment="Submitted by owner for review.")
-        _audit("portal_incident_submitted", actor_user_id=user["id"], target_id=incident_id)
+        _append_history(
+            incident_id,
+            new_status="submitted",
+            previous_status=current,
+            actor=user,
+            comment=(
+                f"Submitted by owner and routed to {incident.get('assigned_organization_name')} ({incident.get('routing_method')})."
+                if incident.get("assigned_organization_id")
+                else "Submitted by owner for review (manual authority routing required)."
+            ),
+        )
+        _audit(
+            "portal_incident_submitted",
+            actor_user_id=user["id"],
+            target_id=incident_id,
+            routing_status=incident.get("routing_status"),
+        )
         _notify_user(
             user["id"],
             event_type="incident_submitted",
@@ -854,11 +981,22 @@ def transition_incident_status(
         elif role not in (GOVERNMENT_ROLES | {"platform_admin"}):
             raise HTTPException(403, "Only authorized reviewers can update post-submission incident status.")
 
+        if target in {"resolved", "rejected"} and len(payload.comment.strip()) < 4:
+            raise HTTPException(422, f"A clear reason (at least 4 characters) is required when marking an incident '{target}'.")
+        if target == "resolved" and role not in {"resolution_verifier", "government_admin", "platform_admin"}:
+            raise HTTPException(403, "Only a resolution verifier, organization admin, or platform admin can resolve an incident.")
+
         incident["state"] = target
         incident["updated_at"] = _now_iso()
         if target == "resolved":
             incident["resolved_at"] = incident["updated_at"]
             incident["resolution_note"] = payload.comment.strip()
+        elif target == "rejected":
+            incident["rejected_at"] = incident["updated_at"]
+            incident["rejection_reason"] = payload.comment.strip()
+        elif target == "acknowledged":
+            incident["acknowledged_at"] = incident["updated_at"]
+            incident["acknowledged_by"] = user["id"]
         store.save("incidents", incident)
         entry = _append_history(
             incident_id,
@@ -923,9 +1061,17 @@ async def upload_evidence_file(
     request: Request,
     file: UploadFile = File(...),
     evidence_module: str | None = Form(default=None),
+    evidence_role: str | None = Form(default=None),
+    caption: str | None = Form(default=None),
     user: dict[str, Any] = Depends(current_user),
 ):
     enforce_identity_rate_limit(request, "portal_upload", limit=20, window_seconds=900)
+    allowed_roles = {"reporter_evidence", "field_inspection", "before_evidence", "after_evidence"}
+    normalized_role = (evidence_role or "reporter_evidence").strip().lower()
+    if normalized_role not in allowed_roles:
+        raise HTTPException(422, f"Unsupported evidence_role '{normalized_role}'.")
+    if normalized_role != "reporter_evidence" and user.get("role") not in (GOVERNMENT_ROLES | {"platform_admin"}):
+        raise HTTPException(403, "Only government officers or platform administrators can upload field/before-after inspection evidence.")
     try:
         incident = store.get("incidents", incident_id)
         if not incident or not _can_view_incident(incident, user):
@@ -960,18 +1106,67 @@ async def upload_evidence_file(
     if detected_mime != expected_mime:
         raise HTTPException(400, f"File contents do not match expected format ({expected_mime}).")
 
-    # Verify structural readability without trusting client headers.
+    # Verify structural readability without trusting client headers and extract safe metadata.
+    extracted_meta: dict[str, Any] = {}
     if file_kind == "image":
         try:
             with Image.open(io.BytesIO(raw_bytes)) as img:
                 img.verify()
+            with Image.open(io.BytesIO(raw_bytes)) as img:
+                extracted_meta["width"] = int(img.width)
+                extracted_meta["height"] = int(img.height)
+                extracted_meta["format"] = str(img.format or "").upper() or None
+                exif = img.getexif()
+                if exif:
+                    tag_map = {ExifTags.TAGS.get(k, str(k)): v for k, v in exif.items()}
+                    if tag_map.get("DateTimeOriginal") or tag_map.get("DateTime"):
+                        extracted_meta["exif_datetime"] = str(tag_map.get("DateTimeOriginal") or tag_map.get("DateTime"))[:64]
+                    if tag_map.get("Make"):
+                        extracted_meta["camera_make"] = str(tag_map.get("Make")).strip()[:80]
+                    if tag_map.get("Model"):
+                        extracted_meta["camera_model"] = str(tag_map.get("Model")).strip()[:80]
+                    try:
+                        gps_ifd = exif.get_ifd(34853)  # GPSInfo IFD
+                        if gps_ifd:
+                            gps_tags = {ExifTags.GPSTAGS.get(k, str(k)): v for k, v in gps_ifd.items()}
+                            def _dms_to_deg(vals: Any) -> float | None:
+                                if not vals or len(vals) != 3:
+                                    return None
+                                d, m, s = (float(x) for x in vals)
+                                return d + (m / 60.0) + (s / 3600.0)
+                            lat = _dms_to_deg(gps_tags.get("GPSLatitude"))
+                            lon = _dms_to_deg(gps_tags.get("GPSLongitude"))
+                            if lat is not None and lon is not None:
+                                if str(gps_tags.get("GPSLatitudeRef", "N")).upper().startswith("S"):
+                                    lat = -lat
+                                if str(gps_tags.get("GPSLongitudeRef", "E")).upper().startswith("W"):
+                                    lon = -lon
+                                if -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0:
+                                    extracted_meta["exif_gps"] = {
+                                        "latitude": round(lat, 6),
+                                        "longitude": round(lon, 6),
+                                        "crs": "EPSG:4326",
+                                        "verified": False,
+                                    }
+                    except Exception:
+                        pass
         except Exception as exc:
             raise HTTPException(400, f"Corrupted or invalid image file: {type(exc).__name__}") from exc
     else:
         try:
             with MemoryFile(raw_bytes) as mf:
                 with mf.open() as src:
-                    _ = (src.count, src.width, src.height)
+                    extracted_meta["band_count"] = int(src.count)
+                    extracted_meta["width"] = int(src.width)
+                    extracted_meta["height"] = int(src.height)
+                    extracted_meta["crs"] = str(src.crs) if src.crs else None
+                    if src.bounds is not None:
+                        extracted_meta["bounds"] = {
+                            "left": round(float(src.bounds.left), 6),
+                            "bottom": round(float(src.bounds.bottom), 6),
+                            "right": round(float(src.bounds.right), 6),
+                            "top": round(float(src.bounds.top), 6),
+                        }
         except Exception as exc:
             raise HTTPException(400, f"Invalid GeoTIFF/TIFF file: {type(exc).__name__}") from exc
 
@@ -984,7 +1179,16 @@ async def upload_evidence_file(
     target_path = (inc_dir / safe_name).resolve()
     if target_path.parent != inc_dir:
         raise HTTPException(400, "Invalid storage path.")
-    target_path.write_bytes(raw_bytes)
+    tmp_path = (inc_dir / f".{safe_name}.tmp").resolve()
+    if tmp_path.parent != inc_dir:
+        raise HTTPException(400, "Invalid temporary storage path.")
+    try:
+        tmp_path.write_bytes(raw_bytes)
+        tmp_path.replace(target_path)
+    except Exception:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
 
     digest = hashlib.sha256(raw_bytes).hexdigest()
     now_iso = _now_iso()
@@ -999,7 +1203,11 @@ async def upload_evidence_file(
         "file_kind": file_kind,
         "size_bytes": len(raw_bytes),
         "sha256": digest,
+        "metadata": extracted_meta or None,
         "requested_module": evidence_module or INCIDENT_CATEGORIES.get(incident.get("category", ""), {}).get("evidence_module"),
+        "evidence_role": normalized_role,
+        "caption": caption.strip()[:300] if caption else None,
+        "verified": False,
         "created_at": now_iso,
     }
     try:
@@ -1009,7 +1217,35 @@ async def upload_evidence_file(
         incident["attachment_ids"] = att_ids
         incident["updated_at"] = now_iso
         store.save("incidents", incident)
-        _audit("evidence_file_uploaded", actor_user_id=user["id"], target_id=incident_id, attachment_id=attachment_id, mime_type=detected_mime, size_bytes=len(raw_bytes))
+        _audit(
+            "evidence_file_uploaded",
+            actor_user_id=user["id"],
+            target_id=incident_id,
+            attachment_id=attachment_id,
+            evidence_role=normalized_role,
+            organization_id=user.get("organization_id"),
+            mime_type=detected_mime,
+            size_bytes=len(raw_bytes),
+        )
+        if normalized_role != "reporter_evidence":
+            role_label = normalized_role.replace("_", " ")
+            caption_suffix = f" — {record['caption']}" if record.get("caption") else ""
+            _append_history(
+                incident_id,
+                new_status=incident.get("state", "investigation"),
+                previous_status=incident.get("state"),
+                actor=user,
+                comment=f"Official {role_label} evidence uploaded ({record['original_filename_sanitized']}){caption_suffix}.",
+                evidence_refs=[attachment_id],
+            )
+            if incident.get("owner_user_id"):
+                _notify_user(
+                    incident["owner_user_id"],
+                    event_type="field_evidence_uploaded",
+                    title="Field inspection evidence added",
+                    message=f"Official {role_label} evidence was uploaded to '{incident.get('title')}'.",
+                    incident_id=incident_id,
+                )
     except StorageUnavailable as exc:
         target_path.unlink(missing_ok=True)
         raise _db_error(exc) from exc

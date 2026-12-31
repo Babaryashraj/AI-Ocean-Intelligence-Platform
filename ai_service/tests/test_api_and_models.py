@@ -10,6 +10,7 @@ Run with:
 from __future__ import annotations
 
 import io
+import re
 import sys
 import time
 from pathlib import Path
@@ -39,30 +40,62 @@ def test_health_and_root_endpoints(client):
     health_resp = client.get("/api/health")
     assert health_resp.status_code == 200
     health = health_resp.json()
+    summary = health["summary"]
+    db_info = health.get("database", {})
     print(
         "\n[HEALTH]",
         health["status"],
         "| device:",
         health["device"],
-        "| core:",
-        f"{health['summary']['core_models_loaded']}/{health['summary']['core_models_expected']}",
-        "| extended:",
-        f"{health['summary']['extended_models_loaded']}/{health['summary']['extended_models_expected']}",
+        "| lazy:",
+        summary.get("lazy_load_enabled"),
+        "| core_loaded/ready:",
+        f"{summary['core_models_loaded']}/{summary.get('core_models_ready')}/{summary['core_models_expected']}",
+        "| extended_loaded/ready:",
+        f"{summary['extended_models_loaded']}/{summary.get('extended_models_ready')}/{summary['extended_models_expected']}",
+        "| db:",
+        db_info.get("status"),
         "| models:",
         health["models"],
     )
-    assert health["status"] == "healthy"
-    assert health["summary"]["core_models_loaded"] == 4
-    assert health["summary"]["extended_models_loaded"] == 2
-    for key in (
+    all_keys = (
         "marine_debris",
         "oil_spill",
         "hab",
         "coral_reef",
         "coral_bleaching",
         "marine_animals",
-    ):
-        assert health["models"][key] == "loaded", f"{key} not loaded: {health['models'].get(key)}"
+    )
+    assert summary["models_failed"] == 0, f"One or more models failed to load: {health['models']}"
+    assert summary["models_missing_assets"] == 0, f"Missing required checkpoint assets: {health['models']}"
+
+    assert summary["core_models_loaded"] == sum(1 for k in all_keys[:4] if health["models"][k] == "loaded")
+    assert summary["extended_models_loaded"] == sum(1 for k in all_keys[4:] if health["models"][k] == "loaded")
+    db_failed = bool(summary.get("mongodb_configured")) and not bool(summary.get("mongodb_connected"))
+    if summary.get("lazy_load_enabled"):
+        assert summary["core_models_ready"] == 4
+        assert summary["extended_models_ready"] == 2
+        for key in all_keys:
+            assert health["models"][key] in ("loaded", "not_loaded"), (
+                f"{key} unexpected lazy status: {health['models'].get(key)}"
+            )
+        if db_failed:
+            assert health["status"] == "degraded", (
+                f"Health must report degraded when configured MongoDB is unreachable: {db_info}"
+            )
+        elif summary["core_models_loaded"] == 4 and summary["extended_models_loaded"] == 2:
+            assert health["status"] == "healthy"
+        else:
+            assert health["status"] == "ready_lazy"
+    else:
+        assert summary["core_models_loaded"] == 4
+        assert summary["extended_models_loaded"] == 2
+        for key in all_keys:
+            assert health["models"][key] == "loaded", f"{key} not loaded: {health['models'].get(key)}"
+        if db_failed:
+            assert health["status"] == "degraded"
+        else:
+            assert health["status"] == "healthy"
 
 
 def test_module1_marine_debris(client):
@@ -167,12 +200,15 @@ def test_module4_coral_reef(client):
 def test_module5_coral_bleaching(client):
     rh = client.get("/api/v1/coral-bleaching/health")
     assert rh.status_code == 200
-    h = rh.json()
-    assert h["status"] == "loaded"
-    assert h["strict_verification"]["checkpoint_tensors_total"] == 386
-    assert h["strict_verification"]["missing_trained_keys"] == 0
-    assert h["strict_verification"]["unexpected_keys"] == 0
-    assert h["strict_verification"]["replaced_mha_layers"] == 32
+    pre = rh.json()
+    assert pre["checkpoint_present"] is True, "Missing bleaching_bioclip_lora_best.pt"
+    assert pre["base_weights_present"] is True, "Missing BioCLIP 2.5 base weights/config"
+    if pre.get("lazy_load_enabled"):
+        assert pre["status"] in ("loaded", "not_loaded"), (
+            f"Unexpected pre-inference status under lazy load: {pre['status']} error={pre.get('error')}"
+        )
+    else:
+        assert pre["status"] == "loaded", f"Coral bleaching not loaded: {pre.get('error')}"
 
     test_files = [
         p
@@ -203,6 +239,16 @@ def test_module5_coral_bleaching(client):
         assert data["strict_tensors_loaded"] == 386
         assert data["prediction"] in ("healthy hard coral", "bleached hard coral")
 
+    # Strict post-inference health verification (must be actually loaded & verified now)
+    rh_after = client.get("/api/v1/coral-bleaching/health")
+    assert rh_after.status_code == 200
+    h = rh_after.json()
+    assert h["status"] == "loaded", f"Coral bleaching failed strict load: {h.get('error')}"
+    assert h["strict_verification"]["checkpoint_tensors_total"] == 386
+    assert h["strict_verification"]["missing_trained_keys"] == 0
+    assert h["strict_verification"]["unexpected_keys"] == 0
+    assert h["strict_verification"]["replaced_mha_layers"] == 32
+
     assert client.post(
         "/api/v1/coral-bleaching/detect",
         files={"file": ("bad.txt", io.BytesIO(b"bad"), "text/plain")},
@@ -212,8 +258,21 @@ def test_module5_coral_bleaching(client):
 def test_module10_marine_animals(client):
     rh = client.get("/api/v1/marine-animals/health")
     assert rh.status_code == 200
-    assert rh.json()["status"] == "loaded"
-    assert rh.json()["num_classes"] == 29
+    pre = rh.json()
+    assert pre["checkpoint_present"] is True, "Missing mbari_benthic_supercategory_yolo11x.pt"
+    yaml_cfg = PROJECT_ROOT / "models" / "marine_animals" / "benthic_supercategory_detector.yaml"
+    assert yaml_cfg.is_file(), f"Missing 29-class config: {yaml_cfg}"
+    yaml_text = yaml_cfg.read_text(encoding="utf-8")
+    assert "names:" in yaml_text
+    names_block = yaml_text.split("names:", 1)[1]
+    class_entries = re.findall(r"^\s*\d+\s*:\s*\S+", names_block, flags=re.MULTILINE)
+    assert len(class_entries) == 29, f"Expected 29 classes in {yaml_cfg.name}, found {len(class_entries)}"
+    if pre.get("lazy_load_enabled"):
+        assert pre["status"] in ("loaded", "not_loaded"), (
+            f"Unexpected pre-inference status under lazy load: {pre['status']} error={pre.get('error')}"
+        )
+    else:
+        assert pre["status"] == "loaded", f"Marine animals not loaded: {pre.get('error')}"
 
     sample_img = AI_SERVICE_DIR / "tests" / "samples" / "fathomnet_benthic_sample.jpg"
     assert sample_img.is_file()
@@ -234,6 +293,14 @@ def test_module10_marine_animals(client):
     assert data["supported_class_count"] == 29
     assert data["detection_count"] >= 1
     assert str(data.get("annotated_image", "")).startswith("data:image/png;base64,")
+
+    # Strict post-inference health verification (must be actually loaded with 29 classes)
+    rh_after = client.get("/api/v1/marine-animals/health")
+    assert rh_after.status_code == 200
+    post = rh_after.json()
+    assert post["status"] == "loaded", f"Marine animals failed to load: {post.get('error')}"
+    assert post["num_classes"] == 29
+
     assert client.post(
         "/api/v1/marine-animals/detect",
         files={"file": ("bad.txt", io.BytesIO(b"bad"), "text/plain")},

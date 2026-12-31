@@ -6,30 +6,30 @@ The existing React/Vite frontend and FastAPI service remain the shared applicati
 
 ```mermaid
 flowchart TD
-  Public[Public / researcher portal foundation] --> API[Shared FastAPI API]
-  Government[Government workflow foundation] --> API
-  Admin[Platform administration: not implemented] --> API
-  API --> Identity[Identity and RBAC: prerequisite, not implemented]
-  API --> Location[GeoJSON incident locations and radius search]
-  API --> Models[Existing model registry and evidence]
+  Public[Public / researcher portal: implemented Batch 2] --> API[Shared FastAPI API]
+  Government[Government case portal: implemented Batch 3] --> API
+  Admin[Platform administration console: implemented Batch 1 & 3] --> API
+  API --> Identity[Identity, RBAC & GeoJSON jurisdiction: implemented]
+  API --> Location[GeoJSON incident points, radius search & polygon routing]
+  API --> Models[Existing 6-model registry & evidence hooks]
   API --> Gemini[Existing Gemini reporting]
-  API --> Cases[Existing report and manual case workflow]
+  API --> Cases[Synchronized incident, report & case lifecycle]
   API --> Mongo[(MongoDB Atlas)]
 ```
 
-The frontend still runs one React application and has no login-backed, role-specific route guards. The current report/case protection is the existing backend action-token gate, not user identity, organization verification, or RBAC. The diagram names intended boundaries; it does not claim the two authenticated portals are complete.
+The React application provides login-backed, role-specific route guards (`<RequireAuth>`) for `/portal` (`PublicResearcherPortalPage` for `public_user`/`researcher`, `GovernmentPortalPage` for government roles), `/government`, and `/admin/organizations` (`platform_admin`). Legacy service-level report endpoints retain their separate action-token gate.
 
 ## Identity, registration, verification, and permission matrix
 
-| Account type | Current state | Required before activation |
+| Account type | Current state | Remaining before production |
 | --- | --- | --- |
-| Public user | No account registration/login | Email verification delivery, password/session configuration, account ownership checks |
-| Researcher | No separate registration or researcher workspace | Email verification and optional affiliation review; no affiliation is assumed |
-| Government organization administrator | No organization account workflow | Verified organization request, administrator approval, and jurisdiction scope |
-| Government officer | No invitation or officer account workflow | Invitation from an approved organization administrator and role/jurisdiction assignment |
-| Platform administrator | No super-administrator identity | Secure bootstrap, MFA/recovery policy, and audited admin tooling |
+| Public user | Implemented (`POST /api/v1/identity/register/public`, `/portal`) | Live Atlas/SMTP verification in target deployment; object-storage uploads |
+| Researcher | Implemented (`POST /api/v1/identity/register/researcher`, `/portal`) | Affiliation review UI; EXIF/GeoTIFF extraction |
+| Government organization administrator | Implemented (manual review + `/government` + officer & GeoJSON admin) | Official boundary verification & authorization document object storage |
+| Government / field / resolution verifier officer | Implemented (invite/activate/edit/suspend/reactivate + scoped cases) | Live deployment testing against Atlas & SMTP |
+| Platform administrator | Implemented (allowlisted bootstrap, org review, boundary verify, manual routing) | MFA/SSO & recovery policy |
 
-Current permissions are narrow service-level bearer token checks on report and government-case operations. They do not identify individual users. Do not use this token as a substitute for portal authentication or attribute its actions to a named actor.
+User-facing portal endpoints enforce individual session tokens, ownership checks, organization isolation, and audited role checks. The legacy reporting action token remains separate and is never used as a user login.
 
 ## Location intelligence
 
@@ -37,18 +37,21 @@ Incident create requests may provide an explicit user-selected point. Latitude a
 
 On startup, when MongoDB is configured, FastAPI attempts to create the `incidents.location_geojson` `2dsphere` index. `GET /api/v1/incidents/nearby?latitude=…&longitude=…&radius_km=…` searches only points explicitly marked public. It returns incident IDs and evidence categories, never invents a location, and excludes restricted/missing points. The public incident-list response redacts restricted coordinates. In local SQLite test mode the nearby API uses a bounded Haversine calculation over stored documents.
 
-Not implemented: device GPS permission, EXIF extraction, satellite/GeoTIFF location extraction into incident records, reverse geocoding, verified country/state/district lookup, official jurisdiction boundaries, marine zones, protected-area polygons, or source/license cataloguing for those boundaries. Optional hierarchy fields are metadata only; they are not verified or used to route an authority.
+Implemented in Consolidated Final Implementation (`/api/v1/location` + `MarineMapPage.jsx`): configurable reverse geocoding (`REVERSE_GEOCODE_PROVIDER=none|nominatim|opencage|mapbox`, strict TLS, TTL cache), GeoJSON `Point`/`Polygon`/`MultiPolygon` WGS84 validation, boundary dataset provenance registry (`GET /api/v1/location/datasets`), nearby authority discovery, route preview (`auto_route_geojson` only for unique verified polygon match), and category/state-filtered public GeoJSON incident search.
+
+Still not implemented: device GPS permission, EXIF extraction, satellite/GeoTIFF location extraction into incident records, and official bundled coastline/EEZ/CRZ polygons (must be administrator-supplied and verified).
 
 ## Upload and data-ingestion inventory
 
 | Input/source | Current status |
 | --- | --- |
-| User-entered latitude/longitude | Implemented for incident creation; user-selected; restricted by default |
-| Existing supported model input routes | Existing on-demand model routes retained; no blanket model fan-out |
-| Uploaded evidence object storage and public upload workflow | Not implemented in this phase |
-| Sentinel-1, Sentinel-2, Copernicus Marine, NASA Earth observation | No connector or scheduler configured or tested |
-| INCOIS and IMD marine products | Existing IMD integration is credential/IP gated; no new ingestion connector; INCOIS not integrated |
-| Authorized AIS/fisheries feeds | Existing historical GFW snapshot and screening remain as-is; no new live feed |
+| User-entered latitude/longitude | Implemented for incident creation & `/api/v1/location`; user-selected; restricted by default |
+| Existing supported model input routes | Existing on-demand model routes retained; audited live via `/api/v1/models` |
+| Unified ingestion registry & job ledger (`/api/v1/ingestion`) | Implemented with EPSG:4326 bbox normalization, SHA-256 deduplication, bounded retry tracking, and failure logs |
+| Uploaded evidence object storage | Not implemented (local disk under `ai_service/outputs/portal_uploads/`) |
+| Sentinel-1, Sentinel-2, Copernicus Marine | Adapter specs & credential checks implemented; live downloads & autonomous cron scheduler not running |
+| INCOIS and IMD marine products | Existing IMD integration is credential/IP gated; INCOIS not integrated |
+| Authorized AIS/fisheries feeds | Existing historical GFW snapshot and screening remain as-is; no live AIS stream |
 
 ### Official source discovery notes
 
@@ -64,7 +67,7 @@ No scheduled data discovery is running. No satellite scenes, live AIS, boundarie
 
 ## Government, field operations, resolution, and notifications
 
-The current India authority directory and assisted manual report workflow remain available. The platform does not call a government portal. Existing case status history and protected approval work. Government organization verification, department/field officer assignment, jurisdiction-scoped government queues, field inspection records, corrective actions, before/after evidence, independent resolution verification, notifications, and public-resolution publishing are not implemented.
+The current India authority directory and assisted manual report workflow remain available; the platform does not call an external government portal. With Phase 2 Batch 2 (`/api/v1/portal`) and Batch 3 (`/api/v1/government`), organization verification, department/field officer administration, GeoJSON jurisdiction-scoped queues, field inspection / before-and-after evidence uploads, official remarks (`public_visible` toggle), actions taken, mandatory resolve/reject reasons, independent resolution verifier guards, in-app notifications, and public timeline synchronization are implemented in code. Official bundled boundary polygons, live government submission APIs, object-storage uploads, and MarineGuide AI remain future phases.
 
 ## MarineGuide AI
 
@@ -117,3 +120,9 @@ Completed the backend and frontend identity hardening batch:
 - **Frontend integration:** Fixed `VITE_API_URL` → `VITE_API_BASE_URL` via `frontend/src/config/env.js`; added `sessionStorage` persistence with `/me` re-validation on refresh; `<RequireAuth>` route guards; FastAPI 422 error formatting; confirm-password validation; resend-verification UI; role-based `Sidebar`/`TopBar` navigation; themed dark-ocean identity pages inside `AppShell`; working `/portal` (owned incidents/reports, profile editor, government jurisdiction/officer panel) and `/admin/organizations` (organization review console + audit logs).
 - **Verification:** `test_identity.py` **14/14 passed** (mocked, `11.92 s`); `test_intelligence.py` **15/15 passed** (`LAZY_LOAD_MODELS=true`, `82.05 s`); frontend Vite build **passed** (`2,228` modules, `27.51 s`); FastAPI route/security-header/CORS checks **passed** (`33` routes); live Gmail SMTP STARTTLS auth (`3,371.0 ms`) & test delivery (`6,203.3 ms`) **passed**; live MongoDB Atlas (`152.59.63.103`) **passed** (`ping: {'ok': 1}`, all named indexes verified, live public/researcher/password-reset/government persistence flows passed with exact before/after cleanup). Note: earlier transient Atlas TLS drops occurred before succeeding on the final run.
 - **Remaining limitations / future phases:** Process-local rate limiter (replace with shared store for multi-worker deployments); government authorization document uploads store a reference string only (object storage pending); researcher affiliation review UI; MFA/SSO; verified geographic jurisdiction boundaries; live authorized government submission APIs (none exist today).
+
+## Phase 2 Batch 2 & Batch 3 completion update (2026-12-30)
+
+- **Public/Researcher Portal (`ai_service/portal_router.py` + `PublicResearcherPortalPage.jsx`):** Wired into `/portal` via `ProtectedPortalPage`; auto-routes submitted incidents via single verified GeoJSON match (`manual_routing_required` otherwise); filters `public_visible === False` internal remarks/history out of public responses; displays matched orgs, assigned org/officer, priority, field/before-after evidence badges, official public remarks, actions taken, and resolution/rejection reasons.
+- **Government Portal (`ai_service/government_router.py` + `GovernmentPortalPage.jsx` + `/government` + `/admin/organizations`):** Scoped dashboard KPIs, filterable case queue, manual `platform_admin` routing, acknowledgement, officer assignment, priority justification, evidence verification, field/before-after uploads (synced to timeline), AI report PDF review, remarks (`public_visible`), recorded actions taken, additional evidence requests, mandatory reasons on `resolved`/`rejected`, resolution role enforcement, GeoJSON Polygon/MultiPolygon editor (flat `{ type, coordinates, source_note }`), officer edit/reactivate/suspend, and org-scoped audit logs.
+- **Verification honesty:** Syntax (`py_compile`), pure-stdlib GeoJSON validation/hole-exclusion assertions (`8/8`), and frontend Vite build/lint are verified in this imported container. Live Atlas, SMTP, 6-model checkpoint inference, and `pytest` suites require the deployment/author environment (no `.env`, weights, or `pip`/`pytest` exist here). See [TEST_REPORT.md](../TEST_REPORT.md).

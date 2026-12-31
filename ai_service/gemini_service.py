@@ -26,6 +26,7 @@ from intelligence_schemas import EvidenceInput, NarrativeOutput
 logger = logging.getLogger("ai_ocean_intelligence.gemini")
 MAX_RETRY_AFTER_SECONDS = 30.0
 MAX_BACKOFF_SECONDS = 8.0
+_sleep = time.sleep
 
 # Non-secret runtime observability for the last Gemini provider attempt.
 LAST_PROVIDER_STATE: dict[str, Any] = {
@@ -260,7 +261,7 @@ def generate_narrative(description: str, evidence: list[EvidenceInput], *, provi
                     "request_id=%s provider=google-gemini model=%s status=%s retry=%d/%d sleep_s=%.2f",
                     request_id, model, status or type(exc).__name__, retries, GEMINI_MAX_RETRIES, delay,
                 )
-                time.sleep(delay)
+                _sleep(delay)
                 continue
             if status == 429:
                 msg = "Gemini rate limit or quota reached after bounded retries; please try again later."

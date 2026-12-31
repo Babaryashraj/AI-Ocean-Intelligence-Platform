@@ -566,12 +566,34 @@ export default function PublicResearcherPortalPage({ initialTab = 'dashboard' })
             </div>
 
             {authorityLookup && (
-              <div className="rounded-lg border border-ocean-700 bg-ocean-950/70 p-3 text-xs">
-                <div className="font-medium text-ice-100">
-                  Authority Suggestions (manual verification required)
+              <div className="rounded-lg border border-ocean-700 bg-ocean-950/70 p-3 text-xs space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium text-ice-100">
+                    Authority Suggestions (manual verification required)
+                  </span>
+                  {authorityLookup.jurisdiction?.status && (
+                    <span className="rounded border border-cyan-500/35 bg-cyan-500/10 px-2 py-0.5 font-mono text-[10px] text-cyan-200">
+                      {authorityLookup.jurisdiction.status.replaceAll('_', ' ')}
+                    </span>
+                  )}
                 </div>
-                <p className="mt-0.5 text-[11px] text-amber-200">{authorityLookup.jurisdiction?.note}</p>
-                <ul className="mt-2 space-y-1">
+                <p className="text-[11px] text-amber-200">{authorityLookup.jurisdiction?.note}</p>
+                {(authorityLookup.jurisdiction?.matched_organizations || []).length > 0 && (
+                  <div className="rounded border border-teal-500/30 bg-teal-500/5 p-2">
+                    <div className="text-[11px] font-medium text-teal-200">Matched Verified Pilot Organizations</div>
+                    <ul className="mt-1 space-y-0.5 text-[11px] text-ice-200">
+                      {authorityLookup.jurisdiction.matched_organizations.map((org) => (
+                        <li key={org.id || org.organization_id}>
+                          {org.department_name} ({org.district}, {org.state}) ·{' '}
+                          <span className="font-mono text-[10px] text-teal-300">
+                            {org.match_method || (org.jurisdiction_verified ? 'geojson_polygon' : 'metadata')}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                <ul className="space-y-1">
                   {(authorityLookup.authority_suggestions || []).map((a) => (
                     <li key={a.id}>
                       <a className="text-cyan-300 hover:underline" href={a.url} target="_blank" rel="noreferrer">
@@ -695,6 +717,56 @@ export default function PublicResearcherPortalPage({ initialTab = 'dashboard' })
 
                 <p className="text-ice-200">{selectedIncident.description}</p>
 
+                {/* Synchronized Government Routing & Resolution Summary */}
+                <div className="rounded-lg border border-ocean-700 bg-ocean-950/70 p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-ice-100">Authority Routing &amp; Tracking</span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {selectedIncident.priority && (
+                        <span className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 font-mono text-[10px] text-amber-200 uppercase">
+                          priority: {selectedIncident.priority}
+                        </span>
+                      )}
+                      {selectedIncident.routing_status && (
+                        <span className="rounded border border-cyan-500/35 bg-cyan-500/10 px-2 py-0.5 font-mono text-[10px] text-cyan-200">
+                          {selectedIncident.routing_status.replaceAll('_', ' ')}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="grid gap-2 sm:grid-cols-2 text-[11px] text-ice-300">
+                    <div>
+                      <span className="text-ice-400">Assigned organization: </span>
+                      <span className="text-ice-100">
+                        {selectedIncident.assigned_organization_name || 'Pending manual routing'}
+                      </span>
+                      {selectedIncident.routing_method && (
+                        <span className="ml-1 font-mono text-[10px] text-ice-400">
+                          ({selectedIncident.routing_method.replaceAll('_', ' ')})
+                        </span>
+                      )}
+                    </div>
+                    <div>
+                      <span className="text-ice-400">Officer status: </span>
+                      <span className="text-ice-100">
+                        {selectedIncident.assigned_officer_name || (selectedIncident.assigned_user_id ? 'Officer assigned' : 'Unassigned')}
+                      </span>
+                    </div>
+                  </div>
+                  {selectedIncident.state === 'resolved' && selectedIncident.resolution_note && (
+                    <div className="rounded border border-emerald-500/40 bg-emerald-500/10 p-2 text-[11px] text-emerald-200">
+                      <span className="font-semibold">Resolution summary: </span>
+                      {selectedIncident.resolution_note}
+                    </div>
+                  )}
+                  {selectedIncident.state === 'rejected' && selectedIncident.rejection_reason && (
+                    <div className="rounded border border-red-500/40 bg-red-500/10 p-2 text-[11px] text-red-200">
+                      <span className="font-semibold">Rejection reason: </span>
+                      {selectedIncident.rejection_reason}
+                    </div>
+                  )}
+                </div>
+
                 {/* Upload & AI inference */}
                 <div className="rounded-lg border border-ocean-700 bg-ocean-950/70 p-4 space-y-3">
                   <div className="flex items-center gap-2 font-semibold text-ice-100">
@@ -730,10 +802,51 @@ export default function PublicResearcherPortalPage({ initialTab = 'dashboard' })
                       {selectedIncident.attachments.map((att) => (
                         <li key={att.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
                           <div>
-                            <div className="font-medium text-ice-100">{att.original_filename_sanitized}</div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-medium text-ice-100">{att.original_filename_sanitized}</span>
+                              {att.evidence_role && att.evidence_role !== 'reporter_evidence' && (
+                                <span className="rounded border border-sky-500/40 bg-sky-500/10 px-1.5 py-0.5 font-mono text-[10px] text-sky-200">
+                                  {att.evidence_role.replaceAll('_', ' ')}
+                                </span>
+                              )}
+                              {att.verification_status && (
+                                <span
+                                  className={`rounded border px-1.5 py-0.5 font-mono text-[10px] ${
+                                    att.verification_status === 'verified'
+                                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+                                      : att.verification_status === 'rejected'
+                                      ? 'border-red-500/40 bg-red-500/10 text-red-200'
+                                      : 'border-amber-500/40 bg-amber-500/10 text-amber-200'
+                                  }`}
+                                >
+                                  {att.verification_status.replaceAll('_', ' ')}
+                                </span>
+                              )}
+                            </div>
+                            {att.caption && <div className="mt-0.5 text-[11px] text-ice-200">{att.caption}</div>}
+                            {att.verification_note && (
+                              <div className="mt-0.5 text-[10px] text-ice-300">Review note: {att.verification_note}</div>
+                            )}
                             <div className="font-mono text-[10px] text-ice-400">
                               {att.mime_type} · {Math.round(att.size_bytes / 1024)} KB · sha256:{att.sha256.slice(0, 12)}…
+                              {att.metadata?.width && att.metadata?.height ? ` · ${att.metadata.width}×${att.metadata.height}` : ''}
+                              {att.metadata?.band_count ? ` · ${att.metadata.band_count} bands` : ''}
+                              {att.metadata?.crs ? ` · ${att.metadata.crs}` : ''}
                             </div>
+                            {(att.metadata?.exif_datetime || att.metadata?.camera_make || att.metadata?.camera_model || att.metadata?.exif_gps) && (
+                              <div className="mt-1 space-y-0.5 text-[10px] text-ice-300">
+                                {(att.metadata.exif_datetime || att.metadata.camera_make || att.metadata.camera_model) && (
+                                  <div className="font-mono text-ice-300">
+                                    EXIF: {[att.metadata.exif_datetime, [att.metadata.camera_make, att.metadata.camera_model].filter(Boolean).join(' ')].filter(Boolean).join(' · ')}
+                                  </div>
+                                )}
+                                {att.metadata.exif_gps && (
+                                  <div className="rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] text-amber-200 inline-block">
+                                    EXIF GPS (UNVERIFIED — not auto-trusted): {att.metadata.exif_gps.latitude}, {att.metadata.exif_gps.longitude} ({att.metadata.exif_gps.crs})
+                                  </div>
+                                )}
+                              </div>
+                            )}
                           </div>
                           <div className="flex gap-2">
                             <button type="button" className={secondaryBtn} onClick={() => portalService.downloadAttachment(att.id, att.original_filename_sanitized, token)}>
@@ -776,6 +889,46 @@ export default function PublicResearcherPortalPage({ initialTab = 'dashboard' })
                   </button>
                 </div>
 
+                {/* Official public remarks */}
+                {(selectedIncident.official_remarks || []).length > 0 && (
+                  <div className="space-y-2">
+                    <h3 className="font-semibold text-ice-100">Official Public Remarks</h3>
+                    <ul className="space-y-2">
+                      {selectedIncident.official_remarks.map((rm) => (
+                        <li key={rm.id} className="rounded-lg border border-cyan-500/30 bg-cyan-500/5 p-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-ice-400">
+                            <span className="font-medium text-cyan-200">
+                              {rm.actor_name || 'Authorized reviewer'} ({String(rm.actor_role || '').replaceAll('_', ' ')})
+                            </span>
+                            <span className="font-mono">{String(rm.created_at || '').slice(0, 19).replace('T', ' ')}</span>
+                          </div>
+                          <p className="mt-1 text-ice-200">{rm.remark}</p>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {/* Recorded government actions taken */}
+                {(selectedIncident.actions_taken || []).length > 0 && (
+                  <div className="space-y-2">
+                    <h3 className="font-semibold text-ice-100">Recorded Field &amp; Response Actions</h3>
+                    <ul className="space-y-2">
+                      {selectedIncident.actions_taken.map((act) => (
+                        <li key={act.id} className="rounded-lg border border-teal-500/30 bg-teal-500/5 p-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-ice-400">
+                            <span className="font-medium text-teal-200 uppercase">
+                              {String(act.action_type || 'action').replaceAll('_', ' ')}
+                            </span>
+                            <span className="font-mono">{String(act.performed_at || act.created_at || '').slice(0, 19).replace('T', ' ')}</span>
+                          </div>
+                          <p className="mt-1 text-ice-200">{act.summary}</p>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
                 {/* Status timeline */}
                 <div>
                   <h3 className="font-semibold text-ice-100">Audit &amp; Status History</h3>
@@ -783,10 +936,17 @@ export default function PublicResearcherPortalPage({ initialTab = 'dashboard' })
                     {(selectedIncident.history || []).map((h) => (
                       <li key={h.id} className="flex items-start justify-between gap-2 py-2">
                         <div>
-                          <StatusPill status={h.status} />
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <StatusPill status={h.status} />
+                            {h.actor_role && (
+                              <span className="font-mono text-[10px] text-ice-400">
+                                {h.actor_role.replaceAll('_', ' ')}
+                              </span>
+                            )}
+                          </div>
                           <p className="mt-1 text-ice-300">{h.comment}</p>
                         </div>
-                        <span className="font-mono text-[10px] text-ice-400">{String(h.created_at || '').slice(0, 19).replace('T', ' ')}</span>
+                        <span className="shrink-0 font-mono text-[10px] text-ice-400">{String(h.created_at || '').slice(0, 19).replace('T', ' ')}</span>
                       </li>
                     ))}
                   </ul>

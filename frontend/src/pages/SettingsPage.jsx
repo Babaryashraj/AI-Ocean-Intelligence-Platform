@@ -1,7 +1,11 @@
-import { CheckCircle2, Globe, RotateCcw, Server, SlidersHorizontal, Terminal } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { Activity, CheckCircle2, Globe, LogOut, RotateCcw, Server, ShieldCheck, SlidersHorizontal, Terminal } from 'lucide-react';
 import { env } from '../config/env.js';
 import { MAP_BASEMAPS, MAP_BASIN_PRESETS, PLATFORM_MODULES, getModuleById } from '../config/modules.js';
 import { useApiHealth, useLocalSettings, usePageMeta } from '../hooks/index.js';
+import { useIdentity } from '../identity/IdentityContext.jsx';
+import { modelsOrchestrationService } from '../services/index.js';
 import {
   Badge,
   Button,
@@ -22,6 +26,24 @@ export default function SettingsPage() {
 
   const { settings, updateSetting, resetSettings } = useLocalSettings();
   const health = useApiHealth(settings.healthProbePath);
+  const { user, isAuthenticated, logout } = useIdentity();
+  const [readiness, setReadiness] = useState(null);
+  const [readinessError, setReadinessError] = useState(null);
+
+  useEffect(() => {
+    let active = true;
+    modelsOrchestrationService
+      .getReadiness()
+      .then((res) => {
+        if (active) setReadiness(res);
+      })
+      .catch((err) => {
+        if (active) setReadinessError(err?.message || 'Readiness endpoint unavailable.');
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleProbeSubmit = (e) => {
     e.preventDefault();
@@ -42,6 +64,118 @@ export default function SettingsPage() {
           </Button>
         }
       />
+
+      {/* Account & Security + Platform Readiness */}
+      <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
+        <Card className="space-y-4 xl:col-span-6">
+          <CardHeader
+            title="Account & Security"
+            subtitle="Active session, role permissions, and verification status"
+            icon={ShieldCheck}
+            action={
+              <StatusIndicator
+                status={isAuthenticated ? 'ready' : 'pending-config'}
+                label={isAuthenticated ? 'Signed In' : 'Guest'}
+              />
+            }
+          />
+          {isAuthenticated && user ? (
+            <div className="space-y-3 text-xs">
+              <div className="space-y-2 rounded-md border border-ocean-700 bg-ocean-900 p-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-ice-400">Account</span>
+                  <span className="font-mono text-ice-100">{user.email}</span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-ice-400">Role</span>
+                  <Badge variant="cyan">{String(user.role || '').replaceAll('_', ' ')}</Badge>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-ice-400">Email Verified</span>
+                  <Badge variant={user.email_verified ? 'teal' : 'amber'}>
+                    {user.email_verified ? 'Verified' : 'Unverified'}
+                  </Badge>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Link
+                  to="/portal"
+                  className="rounded-md border border-ocean-600 bg-ocean-900 px-3 py-1.5 font-medium text-ice-100 hover:border-cyan-400"
+                >
+                  Open Portal
+                </Link>
+                <Link
+                  to="/password-reset"
+                  className="rounded-md border border-ocean-600 bg-ocean-900 px-3 py-1.5 font-medium text-ice-200 hover:border-cyan-400"
+                >
+                  Reset Password
+                </Link>
+                <Button variant="secondary" size="sm" icon={LogOut} onClick={logout}>
+                  Sign Out
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-3 text-xs text-ice-300">
+              <p>You are browsing as a guest. Sign in to manage incidents, saved MarineGuide chats, and portal settings.</p>
+              <div className="flex flex-wrap gap-2">
+                <Link
+                  to="/login"
+                  className="rounded-md border border-cyan-500/50 bg-cyan-500/15 px-3 py-1.5 font-medium text-cyan-200 hover:bg-cyan-500/25"
+                >
+                  Sign In
+                </Link>
+                <Link
+                  to="/register/public"
+                  className="rounded-md border border-ocean-600 bg-ocean-900 px-3 py-1.5 font-medium text-ice-200 hover:border-cyan-400"
+                >
+                  Register
+                </Link>
+              </div>
+            </div>
+          )}
+        </Card>
+
+        <Card className="space-y-4 xl:col-span-6">
+          <CardHeader
+            title="Platform Service Readiness"
+            subtitle="Live flags from GET /api/v1/models/readiness"
+            icon={Activity}
+          />
+          {readinessError ? (
+            <ErrorState title="Readiness check unavailable" message={readinessError} compact />
+          ) : !readiness ? (
+            <p className="text-xs text-ice-400">Checking backend service readiness…</p>
+          ) : (
+            <div className="grid grid-cols-2 gap-2.5 text-xs">
+              {Object.entries(readiness.external_services || {}).map(([key, info]) => {
+                const ok =
+                  key === 'rate_limiter'
+                    ? info?.active_backend === 'mongodb' || info?.backend === 'mongodb'
+                    : key === 'reverse_geocode'
+                      ? Boolean(info?.status && !['not_configured', 'credentials_required'].includes(info.status))
+                      : Boolean(info?.configured);
+                const label =
+                  key === 'rate_limiter'
+                    ? `${info?.active_backend || 'memory'} (${info?.configured_mode || 'auto'})`
+                    : key === 'reverse_geocode'
+                      ? info?.status || 'not_configured'
+                      : ok
+                        ? 'Configured'
+                        : 'Missing env';
+                return (
+                  <div key={key} className="rounded border border-ocean-700 bg-ocean-900 px-2.5 py-2">
+                    <div className="font-mono text-[10px] text-ice-400 uppercase">{key.replaceAll('_', ' ')}</div>
+                    <div className="mt-1">
+                      <StatusIndicator status={ok ? 'ready' : 'pending-config'} label={label} />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </Card>
+      </div>
 
       {/* Environment & FastAPI Client Configuration */}
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">

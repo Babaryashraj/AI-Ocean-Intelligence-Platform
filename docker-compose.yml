@@ -1,0 +1,37 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: ai_service/Dockerfile
+    env_file:
+      - .env
+    environment:
+      - PROJECT_ROOT=/app
+      - MODELS_DIR=/app/models
+      - OUTPUTS_DIR=/app/ai_service/outputs
+      - LAZY_LOAD_MODELS=${LAZY_LOAD_MODELS:-true}
+      - INGESTION_SCHEDULER_ENABLED=${INGESTION_SCHEDULER_ENABLED:-false}
+      - INGESTION_SCHEDULER_INTERVAL_SECONDS=${INGESTION_SCHEDULER_INTERVAL_SECONDS:-300}
+      - OCEAN_TORCH_NUM_THREADS=${OCEAN_TORCH_NUM_THREADS:-4}
+    volumes:
+      - ./models:/app/models:ro
+      - ocean_outputs:/app/ai_service/outputs
+    ports:
+      - "8000:8000"
+    restart: unless-stopped
+
+  web:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8000}
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "3000:80"
+    restart: unless-stopped
+
+volumes:
+  ocean_outputs:

@@ -178,6 +178,7 @@ export function IdentityProvider({ children }) {
   const value = useMemo(
     () => ({
       session: session && user ? { ...session, user } : session,
+      token: session?.access_token || null,
       user,
       loading,
       isAuthenticated: Boolean(session?.access_token && user),

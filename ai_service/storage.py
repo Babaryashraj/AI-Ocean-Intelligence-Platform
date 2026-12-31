@@ -18,6 +18,23 @@ class StorageUnavailable(RuntimeError):
     pass
 
 
+def _sanitize_mongo_error(exc: Exception) -> str:
+    """Return a concise, secret-free diagnostic category for a MongoDB/TLS failure."""
+    text = str(exc)
+    low = text.lower()
+    if "unexpected_eof_while_reading" in low:
+        return "tls_handshake_eof (often caused by unallowlisted public IP on Atlas or TLS inspection)"
+    if "certificate_verify_failed" in low or "ssl" in low and "cert" in low:
+        return "tls_certificate_verify_failed (check OCEAN_CA_BUNDLE / certifi trust store)"
+    if "authentication failed" in low or "bad auth" in low:
+        return "authentication_failed (check database credentials in MONGODB_URI)"
+    if "dnspython" in low or "resolution lifetime expired" in low or "nxdomain" in low:
+        return "dns_srv_resolution_failed (check network/DNS access to Atlas SRV host)"
+    if "timed out" in low or "serverselectiontimeouterror" in type(exc).__name__.lower():
+        return "server_selection_timeout (verify Atlas IP Network Access allowlist and outbound port 27017)"
+    return f"{type(exc).__name__}"
+
+
 @lru_cache(maxsize=1)
 def get_mongo_client() -> MongoClient:
     uri = os.environ.get("MONGODB_URI", "").strip()
@@ -37,7 +54,71 @@ def get_mongo_client() -> MongoClient:
     except FileNotFoundError:
         raise
     except Exception as exc:
-        raise StorageUnavailable(f"MongoDB is unavailable ({type(exc).__name__})") from exc
+        reason = _sanitize_mongo_error(exc)
+        raise StorageUnavailable(f"MongoDB is unavailable ({type(exc).__name__}: {reason})") from exc
+
+
+def reset_mongo_client() -> None:
+    """Clear cached MongoClient (e.g. after transient failure or env change)."""
+    get_mongo_client.cache_clear()
+
+
+def check_mongo_health(timeout_ms: int = 3000) -> dict[str, Any]:
+    """Perform a sanitized MongoDB connectivity check without leaking secrets."""
+    import time
+
+    uri = os.environ.get("MONGODB_URI", "").strip()
+    db_name = get_mongodb_db_name()
+    ca_custom = bool(os.environ.get("OCEAN_CA_BUNDLE", "").strip())
+    if not uri:
+        return {
+            "configured": False,
+            "backend": "sqlite_non_identity_fallback",
+            "connected": False,
+            "status": "not_configured",
+            "db_name": db_name,
+            "tls_ca_configured": ca_custom,
+            "latency_ms": None,
+            "error_type": None,
+            "error_detail": "MONGODB_URI is not set; identity/portal routes require MongoDB.",
+        }
+    started = time.perf_counter()
+    try:
+        ca_bundle = configure_tls_environment()
+        client = MongoClient(
+            uri,
+            server_api=ServerApi("1"),
+            tlsCAFile=ca_bundle,
+            serverSelectionTimeoutMS=timeout_ms,
+            connectTimeoutMS=timeout_ms,
+        )
+        try:
+            client.admin.command("ping")
+        finally:
+            client.close()
+        return {
+            "configured": True,
+            "backend": "mongodb",
+            "connected": True,
+            "status": "connected",
+            "db_name": db_name,
+            "tls_ca_configured": ca_custom,
+            "latency_ms": round((time.perf_counter() - started) * 1000, 1),
+            "error_type": None,
+            "error_detail": None,
+        }
+    except Exception as exc:
+        return {
+            "configured": True,
+            "backend": "mongodb",
+            "connected": False,
+            "status": "unavailable",
+            "db_name": db_name,
+            "tls_ca_configured": ca_custom,
+            "latency_ms": round((time.perf_counter() - started) * 1000, 1),
+            "error_type": type(exc).__name__,
+            "error_detail": _sanitize_mongo_error(exc),
+        }
 
 
 def get_mongo_database():

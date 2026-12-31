@@ -89,7 +89,7 @@ The official CPGRAMS and CPCB PWM grievance pages inspected are browser forms. N
 - `GET /api/v1/incidents/nearby?latitude={lat}&longitude={lon}&radius_km={km}` returns a GeoJSON FeatureCollection for explicitly public incident points only. Radius is limited to 500 km. MongoDB uses a `2dsphere` index when startup can reach Atlas.
 - `GET /api/v1/incidents` redacts `location`, `location_geojson`, and `location_source` for restricted locations.
 
-This API does not reverse-geocode, extract GPS/EXIF/GeoTIFF metadata, verify jurisdiction, or expose restricted incident points via nearby search. There is no user-account authentication or role-based portal access in this phase; existing protected report actions still use the configured service action token.
+This API does not reverse-geocode, extract GPS/EXIF/GeoTIFF metadata, bundle official government jurisdiction boundaries, or expose restricted incident points via nearby search. User-account authentication and role-based portal access are documented under `/api/v1/identity`, `/api/v1/portal`, and `/api/v1/government` below; legacy service-level report actions continue to use the separate configured action token.
 
 ## Local frontend connection and capability status
 
@@ -144,3 +144,78 @@ Notes:
 - The rate limiter (`ai_service/rate_limits.py`) is process-local (sufficient for single-worker deployment; multi-worker production needs a shared store such as Redis).
 - Government authorization document uploads currently store a reference string only; secure binary file storage is future work.
 - See [docs/PHASE2_IDENTITY_SETUP.md](docs/PHASE2_IDENTITY_SETUP.md) for environment setup and [TEST_REPORT.md](TEST_REPORT.md) for latest test evidence.
+
+# Identity additions & Public/Government Portal APIs (Batch 2 & Batch 3)
+
+### Updated `/api/v1/identity` routes
+| Method | Route | Access | Notes |
+| --- | --- | --- | --- |
+| PUT | `/organizations/{id}/jurisdiction` | `platform_admin` (sets `jurisdiction_verified: true`) or same-org `government_admin` (sets `jurisdiction_verified: false`) | Flat payload `{ type, coordinates, source_note? }`; validates WGS84 closed rings (`Polygon`/`MultiPolygon`); hole-aware ray-casting |
+| PATCH | `/organizations/{id}/officers/{user_id}` | `platform_admin` or same-org `government_admin` | Updates officer `role`, `state`, `district`, `assigned_jurisdiction_note` within org scope |
+| POST | `/organizations/{id}/officers/{user_id}/activate` | `platform_admin` or same-org `government_admin` | Reactivates a suspended officer account |
+
+### Public / Researcher Portal (`/api/v1/portal`)
+Implemented in `ai_service/portal_router.py` (fail-closed MongoDB identity store):
+- `GET /categories`, `GET /dashboard`, `GET /location/lookup` (returns `geojson_polygon_matched`, `metadata_match_only`, or `manual_verification_required` honestly)
+- `POST /incidents`, `GET /incidents`, `GET /incidents/nearby`, `GET /incidents/{id}` (internal remarks filtered out for non-reviewers), `PATCH /incidents/{id}`, `POST /incidents/{id}/submit` (triggers auto-routing via `find_matching_organizations`), `POST /incidents/{id}/status` (enforces mandatory reason on `resolved`/`rejected` and resolution role guard)
+- `POST /incidents/{id}/uploads` (optional `evidence_role`: `reporter_evidence`, `field_inspection`, `before_evidence`, `after_evidence`; non-reporter roles restricted to government/platform_admin; writes timeline + notification), `GET /attachments/{id}/download`, `POST /incidents/{id}/attachments/{att_id}/analyze`
+- `POST /incidents/{id}/generate-report`, `GET /reports`, `GET /reports/{id}`, `GET /reports/{id}/versions`, `PUT /reports/{id}`, `POST /reports/{id}/review-confirm`, `GET /reports/{id}/pdf`
+- `GET /notifications`, `POST /notifications/{id}/read`, `POST /notifications/read-all`
+
+### Government Case Management Portal (`/api/v1/government`)
+Implemented in `ai_service/government_router.py` (strict org-level and officer-level RBAC over MongoDB identity store):
+
+| Method | Route | Access | Notes |
+| --- | --- | --- | --- |
+| GET | `/dashboard` | Verified gov roles / `platform_admin` | Scoped KPIs, `by_category`, `by_location`, `by_priority`, `recent_activity`, `organization` |
+| GET | `/incidents` | Verified gov roles / `platform_admin` | Filters: `status`, `category`, `priority`, `assigned`, `routing_status`, `q` |
+| GET | `/incidents/{id}` | In-scope gov admin, assigned officer, or `platform_admin` | Includes attachments, model evidence, reports, full history (incl. internal remarks), `allowed_next_statuses` |
+| POST | `/incidents/{id}/route` | `platform_admin` | Manual routing to a verified organization when boundaries are unavailable |
+| POST | `/incidents/{id}/acknowledge` | In-scope gov / `platform_admin` | Transitions `submitted`/`under_review` → `acknowledged`, notifies owner |
+| POST | `/incidents/{id}/assign` | Same-org `government_admin` / `platform_admin` | Assigns to active officer in same org; updates history & notifies officer + owner |
+| POST | `/incidents/{id}/status` | In-scope gov / `platform_admin` | Enforces `ALLOWED_TRANSITIONS`, mandatory >=4 char reason for `resolved`/`rejected`, role guard for `resolved` |
+| POST | `/incidents/{id}/priority` | `government_admin`, `government_officer`, `platform_admin` | Sets `low`/`medium`/`high`/`critical` with justification |
+| POST | `/incidents/{id}/evidence/{att_id}/verify` | In-scope gov / `platform_admin` | Marks `verified`/`needs_review`/`rejected` with note; notifies owner |
+| POST | `/incidents/{id}/remarks` | In-scope gov / `platform_admin` | `public_visible: bool`; internal remarks never exposed to public/researcher callers |
+| POST | `/incidents/{id}/actions` | In-scope gov / `platform_admin` | Records official field action taken; optionally advances status to `action_taken` |
+| POST | `/incidents/{id}/request-evidence` | In-scope gov / `platform_admin` | Logs request and notifies incident owner |
+| GET | `/audit-logs` | `government_admin` (org-scoped) / `platform_admin` (all) | Up to 500 entries |
+| GET | `/submission-adapters` | Verified gov roles / `platform_admin` | Lists assisted manual portal adapters (`cpgrams_manual`, `cpcb_pwm_manual`, `state_pcb_manual`) |
+| POST | `/incidents/{id}/submission-package` | In-scope gov / `platform_admin` | Query `adapter_id`; builds JSON export with `official_submission_performed: false` |
+| GET | `/incidents/{id}/resolution-report` | In-scope gov / `platform_admin` | Structured resolution summary separating AI predictions from official field findings |
+| POST | `/notifications/{id}/retry` | `government_admin`, `platform_admin` | Retries SMTP notification delivery using `send_email_safe(send_email, ...)` and tracks `attempt_count` |
+
+### Location Intelligence (`/api/v1/location`)
+Implemented in `ai_service/location_service.py` and `ai_service/routers/location_router.py`:
+- `GET /health` — CRS (`EPSG:4326`), reverse geocoding config status, `official_boundaries_bundled: false`
+- `GET /reverse-geocode?latitude=&longitude=` — configurable provider (`none|nominatim|opencage|mapbox`), strict TLS, TTL cache; honest `not_configured` / `credentials_required`
+- `POST /validate-geojson` — validates `Point`, `Polygon`, `MultiPolygon` WGS84 coordinates and ring closure
+- `GET /datasets` — provenance registry (`gfw_mpa_reference`, admin-supplied org GeoJSON, unbundled official EEZ/CRZ)
+- `GET /authorities/nearby` — matches verified org GeoJSON/metadata + reference authority directory channels
+- `POST /route-preview` — returns `auto_route_geojson` only when exactly one verified polygon matches
+- `GET /incidents/geojson` — explicitly public incident GeoJSON `FeatureCollection` with radius/category/state filters
+
+### MarineGuide AI (`/api/v1/marineguide`)
+Implemented in `ai_service/marineguide_router.py` (reuses `gemini_service.py` strict TLS & retry logic):
+- `GET /health` — provider config & persistence mode (`mongodb` or `ephemeral_memory`)
+- `POST /chat` — PII scrubbing (`scrub_pii`), urgency escalation (`detect_urgency`), topic/location grounding, owner-scoped incident/report status (public remarks only), rate limit (25 / 300s), honest HTTP 503 if `GEMINI_API_KEY` missing
+- `GET /conversations`, `GET /conversations/{id}`, `DELETE /conversations/{id}` — authenticated owner-only conversation management
+
+### Unified Marine Data Ingestion (`/api/v1/ingestion`)
+Implemented in `ai_service/ingestion_router.py`:
+- `GET /sources` — readiness for `manual_image_upload`, `geotiff_upload`, `sentinel1_sar`, `sentinel2_optical`, `copernicus_marine`, `imd_weather`, `gfw_vessels`
+- `POST /jobs` (`researcher|government_admin|platform_admin`) — EPSG:4326 bbox normalization, SHA-256 deduplication, bounded retry config; honestly marks `failed` when external credentials are missing
+- `GET /jobs`, `GET /jobs/{id}`, `GET /failures` (`researcher|government_admin|platform_admin`)
+- `POST /jobs/{id}/retry` (`government_admin|platform_admin`)
+
+### AI Model Orchestration (`/api/v1/models`)
+Implemented in `ai_service/routers/model_orchestration_router.py`:
+- `GET /inventory?verify_sha256=false` — live checkpoint presence, byte size, optional cached SHA-256 check across all 6 models, plus separate honest `coral_disease_module_9` row
+- `GET /readiness` — combined environment flags (MongoDB, SMTP, Gemini, IMD, GFW, reverse geocode, rate limiter backend) without exposing secrets
+- `POST /{model_key}/probe` (`platform_admin`) — invokes lazy model load check and reports runtime status
+
+### Security Headers & Rate Limiting
+- `ai_service/main.py` applies `Cache-Control: no-store` on `/api/v1/government`, `/api/v1/marineguide`, `/api/v1/ingestion`, and existing identity/portal routes.
+- `ai_service/rate_limits.py` supports `RATE_LIMIT_BACKEND=auto|mongodb|memory` with atomic MongoDB TTL buckets (`rate_limit_buckets`) and local sliding-window fallback.
+- Default `CORS_ORIGINS` in `ai_service/config.py` includes `http://localhost:3000,http://127.0.0.1:3000`.
+

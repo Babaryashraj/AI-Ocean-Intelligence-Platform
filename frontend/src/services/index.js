@@ -21,3 +21,10 @@ export { illegalFishingService } from './illegalFishingService.js';
 export { weatherService } from './weatherService.js';
 export { historyService } from './historyService.js';
 export { intelligenceService } from './intelligenceService.js';
+export { portalService } from './portalService.js';
+export { governmentService } from './governmentService.js';
+export { locationService } from './locationService.js';
+export { marineGuideService } from './marineGuideService.js';
+export { ingestionService } from './ingestionService.js';
+export { modelsOrchestrationService } from './modelsOrchestrationService.js';
+

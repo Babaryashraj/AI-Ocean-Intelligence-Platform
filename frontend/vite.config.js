@@ -5,10 +5,9 @@ import tailwindcss from '@tailwindcss/vite';
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {
-    host: 'localhost',
-    port: 5173,
-    // Fail clearly instead of silently opening on 5174, which is not in the
-    // default FastAPI CORS allowlist and can leave a stale tab running.
+    host: '0.0.0.0',
+    port: 3000,
+    allowedHosts: true,
     strictPort: true,
   },
   build: {

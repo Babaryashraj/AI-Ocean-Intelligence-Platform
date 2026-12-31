@@ -1,0 +1,12 @@
+{
+  "name": "ai-ocean-intelligence-platform",
+  "private": true,
+  "workspaces": [
+    "frontend"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace=ai-ocean-intelligence-frontend",
+    "build": "npm run build --workspace=ai-ocean-intelligence-frontend",
+    "preview": "npm run preview --workspace=ai-ocean-intelligence-frontend"
+  }
+}

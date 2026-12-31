@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { Compass, Layers, Map, RefreshCw } from 'lucide-react';
+import { Compass, Database, Layers, Map, RefreshCw, Search } from 'lucide-react';
 import { MAP_BASEMAPS, MAP_BASIN_PRESETS } from '../config/modules.js';
-import { marineMapService } from '../services/index.js';
+import { locationService, marineMapService } from '../services/index.js';
 import { useAsyncState, useLocalSettings, usePageMeta } from '../hooks/index.js';
 import {
   Badge,
@@ -39,11 +39,28 @@ export default function MarineMapPage() {
   const [nearbyLatitude, setNearbyLatitude] = useState('');
   const [nearbyLongitude, setNearbyLongitude] = useState('');
   const [nearbyRadius, setNearbyRadius] = useState('25');
+  const [nearbyCategory, setNearbyCategory] = useState('all');
+  const [nearbyStateFilter, setNearbyStateFilter] = useState('');
 
   const layerState = useAsyncState(() => marineMapService.listRecords({ basin: basinId }), {
     immediate: false,
   });
-  const nearbyState = useAsyncState((lat, lon, radius) => marineMapService.findNearbyIncidents(lat, lon, radius), {
+  const nearbyState = useAsyncState(
+    (lat, lon, radius, category, state) =>
+      locationService.searchPublicIncidentsGeojson({
+        latitude: lat,
+        longitude: lon,
+        radiusKm: radius,
+        category,
+        state,
+      }),
+    { immediate: false }
+  );
+  const reverseGeoState = useAsyncState(
+    (lat, lon) => locationService.reverseGeocode(lat, lon),
+    { immediate: false }
+  );
+  const datasetsState = useAsyncState(() => locationService.listDatasets(), {
     immediate: false,
   });
 
@@ -123,7 +140,14 @@ export default function MarineMapPage() {
     const lon = Number(nearbyLongitude);
     const radius = Number(nearbyRadius);
     if (!nearbyLatitude.trim() || !nearbyLongitude.trim() || !Number.isFinite(lat) || !Number.isFinite(lon) || !Number.isFinite(radius)) return;
-    nearbyState.execute(lat, lon, radius);
+    nearbyState.execute(lat, lon, radius, nearbyCategory, nearbyStateFilter);
+  };
+
+  const runReverseGeocode = () => {
+    const lat = Number(nearbyLatitude);
+    const lon = Number(nearbyLongitude);
+    if (!nearbyLatitude.trim() || !nearbyLongitude.trim() || !Number.isFinite(lat) || !Number.isFinite(lon)) return;
+    reverseGeoState.execute(lat, lon);
   };
 
   return (
@@ -148,9 +172,11 @@ export default function MarineMapPage() {
 
       <div className="rounded-md border border-cyan-500/30 bg-cyan-500/6 px-3.5 py-2.5 text-xs text-ice-200">
         Wired to <code className="font-mono text-cyan-300">GET /api/v1/vessels/snapshot</code>,{' '}
-        <code className="font-mono text-cyan-300">GET /api/v1/illegal-fishing/assessments-snapshot</code>, and{' '}
-        <code className="font-mono text-cyan-300">GET /api/v1/incidents/nearby</code>.
-        Nearby results require a user-entered center and only include explicitly public incident points.
+        <code className="font-mono text-cyan-300">GET /api/v1/illegal-fishing/assessments-snapshot</code>,{' '}
+        <code className="font-mono text-cyan-300">GET /api/v1/location/incidents/geojson</code>,{' '}
+        <code className="font-mono text-cyan-300">GET /api/v1/location/reverse-geocode</code>, and{' '}
+        <code className="font-mono text-cyan-300">GET /api/v1/location/datasets</code>.
+        Nearby results only include explicitly public incident points.
       </div>
 
       {layerState.isError ? (
@@ -301,14 +327,69 @@ export default function MarineMapPage() {
                 <input type="number" min="-180" max="180" step="any" value={nearbyLongitude} onChange={(e) => setNearbyLongitude(e.target.value)} className="mt-1 w-full rounded border border-ocean-600 bg-ocean-950 px-2 py-1.5 text-xs text-ice-100" />
               </label>
             </div>
-            <label className="block text-[11px] text-ice-300">Radius (km)
-              <input type="number" min="0.1" max="500" step="any" value={nearbyRadius} onChange={(e) => setNearbyRadius(e.target.value)} className="mt-1 w-full rounded border border-ocean-600 bg-ocean-950 px-2 py-1.5 text-xs text-ice-100" />
+            <div className="grid grid-cols-2 gap-2">
+              <label className="text-[11px] text-ice-300">Radius (km)
+                <input type="number" min="0.1" max="500" step="any" value={nearbyRadius} onChange={(e) => setNearbyRadius(e.target.value)} className="mt-1 w-full rounded border border-ocean-600 bg-ocean-950 px-2 py-1.5 text-xs text-ice-100" />
+              </label>
+              <label className="text-[11px] text-ice-300">Category
+                <select value={nearbyCategory} onChange={(e) => setNearbyCategory(e.target.value)} className="mt-1 w-full rounded border border-ocean-600 bg-ocean-950 px-2 py-1.5 text-xs text-ice-100">
+                  <option value="all">All categories</option>
+                  <option value="marine_debris">Marine debris</option>
+                  <option value="oil_spill">Oil spill</option>
+                  <option value="hab">HAB</option>
+                  <option value="coral_reef">Coral reef</option>
+                  <option value="coral_bleaching">Coral bleaching</option>
+                  <option value="marine_animals">Marine animals</option>
+                  <option value="illegal_fishing">Illegal fishing</option>
+                  <option value="weather">Weather</option>
+                </select>
+              </label>
+            </div>
+            <label className="block text-[11px] text-ice-300">State filter (optional)
+              <input type="text" placeholder="e.g. Maharashtra" value={nearbyStateFilter} onChange={(e) => setNearbyStateFilter(e.target.value)} className="mt-1 w-full rounded border border-ocean-600 bg-ocean-950 px-2 py-1.5 text-xs text-ice-100" />
             </label>
-            <Button variant="secondary" icon={Compass} onClick={searchNearby} disabled={!nearbyLatitude || !nearbyLongitude || nearbyState.isLoading}>
-              {nearbyState.isLoading ? 'Searching…' : 'Find nearby incidents'}
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="secondary" size="sm" icon={Compass} onClick={searchNearby} disabled={!nearbyLatitude || !nearbyLongitude || nearbyState.isLoading}>
+                {nearbyState.isLoading ? 'Searching…' : 'Find incidents'}
+              </Button>
+              <Button variant="secondary" size="sm" icon={Search} onClick={runReverseGeocode} disabled={!nearbyLatitude || !nearbyLongitude || reverseGeoState.isLoading}>
+                {reverseGeoState.isLoading ? 'Looking up…' : 'Reverse geocode'}
+              </Button>
+            </div>
             {nearbyState.isError && <p role="alert" className="text-[11px] text-red-300">{nearbyState.error?.message || 'Nearby search failed.'}</p>}
-            {nearbyState.data && <p role="status" className="text-[11px] text-teal-200">{nearbyState.data.search.count} public incident point(s) within {nearbyState.data.search.radius_km} km.</p>}
+            {nearbyState.data && (
+              <p role="status" className="text-[11px] text-teal-200">
+                {nearbyState.data.count ?? nearbyState.data.features?.length ?? 0} public incident point(s) found.
+              </p>
+            )}
+            {reverseGeoState.isError && <p role="alert" className="text-[11px] text-red-300">{reverseGeoState.error?.message || 'Reverse geocoding failed.'}</p>}
+            {reverseGeoState.data && (
+              <div className="rounded border border-ocean-700 bg-ocean-950/80 p-2.5 text-[11px] text-ice-200">
+                <div className="font-mono text-[10px] text-cyan-300">
+                  {reverseGeoState.data.status} ({reverseGeoState.data.provider})
+                </div>
+                <p className="mt-1">{reverseGeoState.data.display_name || reverseGeoState.data.message || reverseGeoState.data.note || 'No address resolved.'}</p>
+              </div>
+            )}
+          </Card>
+
+          <Card className="space-y-3">
+            <CardHeader title="Boundary Dataset Provenance" subtitle="Verified source registry (no fabricated EEZ/CRZ polygons)" icon={Database} />
+            <Button variant="secondary" size="sm" icon={Database} onClick={() => datasetsState.execute()} disabled={datasetsState.isLoading}>
+              {datasetsState.isLoading ? 'Loading…' : 'Load dataset registry'}
+            </Button>
+            {datasetsState.isError && <p role="alert" className="text-[11px] text-red-300">{datasetsState.error?.message}</p>}
+            {datasetsState.data?.datasets && (
+              <ul className="space-y-2 text-[11px]">
+                {datasetsState.data.datasets.map((ds) => (
+                  <li key={ds.id} className="rounded border border-ocean-700 bg-ocean-950/70 p-2 text-ice-300">
+                    <div className="font-medium text-ice-100">{ds.name}</div>
+                    <div className="font-mono text-[10px] text-cyan-300">{ds.status}</div>
+                    {ds.limitations && <div className="mt-0.5 text-[10px] text-ice-400">{ds.limitations}</div>}
+                  </li>
+                ))}
+              </ul>
+            )}
           </Card>
         </div>
       </div>

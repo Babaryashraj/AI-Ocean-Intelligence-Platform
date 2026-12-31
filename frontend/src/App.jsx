@@ -18,6 +18,9 @@ import NotFoundPage from './pages/NotFoundPage.jsx';
 import EnvironmentalIntelligencePage from './pages/EnvironmentalIntelligencePage.jsx';
 import AIReportCenterPage from './pages/AIReportCenterPage.jsx';
 import GovernmentWorkflowPage from './pages/GovernmentWorkflowPage.jsx';
+import GovernmentPortalPage from './pages/GovernmentPortalPage.jsx';
+import MarineGuidePage from './pages/MarineGuidePage.jsx';
+import DataIngestionPage from './pages/DataIngestionPage.jsx';
 import { IdentityProvider } from './identity/IdentityContext.jsx';
 import {
   GovernmentApplicationPage,
@@ -55,6 +58,22 @@ export default function App() {
             }
           />
           <Route
+            path="/government"
+            element={
+              <RequireAuth
+                roles={[
+                  'government_admin',
+                  'government_officer',
+                  'field_officer',
+                  'resolution_verifier',
+                  'platform_admin',
+                ]}
+              >
+                <GovernmentPortalPage />
+              </RequireAuth>
+            }
+          />
+          <Route
             path="/admin/organizations"
             element={
               <RequireAuth roles={['platform_admin']}>
@@ -80,6 +99,8 @@ export default function App() {
         <Route path="/ai-report-center" element={<AIReportCenterPage />} />
         <Route path="/government-submissions" element={<GovernmentWorkflowPage mode="submissions" />} />
         <Route path="/case-tracking" element={<GovernmentWorkflowPage mode="cases" />} />
+        <Route path="/marine-guide" element={<MarineGuidePage />} />
+        <Route path="/data-ingestion" element={<DataIngestionPage />} />
           <Route path="*" element={<NotFoundPage />} />
         </Route>
       </Routes>

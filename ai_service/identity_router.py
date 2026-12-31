@@ -354,43 +354,110 @@ def _user_public(user: dict[str, Any]) -> dict[str, Any]:
     return {k: user.get(k) for k in fields}
 
 
-def _point_in_polygon(lat: float, lon: float, polygon: list[list[float]]) -> bool:
-    """Ray-casting point-in-polygon test. polygon = [[lon, lat], ...] closed ring."""
-    x, y = lon, lat
+def _is_valid_coord(pt: Any) -> bool:
+    if not isinstance(pt, (list, tuple)) or len(pt) < 2:
+        return False
+    lon, lat = pt[0], pt[1]
+    if isinstance(lon, bool) or isinstance(lat, bool):
+        return False
+    if not isinstance(lon, (int, float)) or not isinstance(lat, (int, float)):
+        return False
+    return -180.0 <= float(lon) <= 180.0 and -90.0 <= float(lat) <= 90.0
+
+
+def _validate_linear_ring(ring: Any) -> list[list[float]]:
+    if not isinstance(ring, list) or len(ring) < 4:
+        raise HTTPException(400, "Each GeoJSON linear ring must contain at least 4 [lon, lat] positions.")
+    normalized: list[list[float]] = []
+    for pt in ring:
+        if not _is_valid_coord(pt):
+            raise HTTPException(400, "GeoJSON positions must be valid WGS84 [longitude, latitude] numbers.")
+        normalized.append([float(pt[0]), float(pt[1])])
+    if normalized[0] != normalized[-1]:
+        raise HTTPException(400, "Each GeoJSON linear ring must be closed (first position equals last position).")
+    return normalized
+
+
+def _validate_geojson_jurisdiction(geom_type: str, coordinates: Any) -> dict[str, Any]:
+    """Validate a GeoJSON Polygon or MultiPolygon and return normalized geometry."""
+    kind = (geom_type or "").strip().lower()
+    if kind == "polygon":
+        if not isinstance(coordinates, list) or len(coordinates) < 1:
+            raise HTTPException(400, "Polygon coordinates must contain at least an exterior linear ring.")
+        rings = [_validate_linear_ring(ring) for ring in coordinates]
+        return {"type": "Polygon", "coordinates": rings}
+    if kind == "multipolygon":
+        if not isinstance(coordinates, list) or len(coordinates) < 1:
+            raise HTTPException(400, "MultiPolygon coordinates must contain at least one polygon.")
+        polygons = []
+        for poly in coordinates:
+            if not isinstance(poly, list) or len(poly) < 1:
+                raise HTTPException(400, "Each MultiPolygon element must contain at least an exterior ring.")
+            polygons.append([_validate_linear_ring(ring) for ring in poly])
+        return {"type": "MultiPolygon", "coordinates": polygons}
+    raise HTTPException(400, "Jurisdiction type must be 'Polygon' or 'MultiPolygon'.")
+
+
+def _point_in_ring(lat: float, lon: float, ring: list[list[float]]) -> bool:
+    """Ray-casting point-in-ring test. ring = [[lon, lat], ...] closed ring."""
+    if not ring or len(ring) < 4:
+        return False
+    x, y = float(lon), float(lat)
     inside = False
-    n = len(polygon)
+    n = len(ring)
     for i in range(n):
-        x1, y1 = polygon[i]
-        x2, y2 = polygon[(i + 1) % n]
-        if ((y1 > y) != (y2 > y)) and (x < (x2 - x1) * (y - y1) / (y2 - y1 + 1e-12) + x1):
-            inside = not inside
+        x1, y1 = float(ring[i][0]), float(ring[i][1])
+        x2, y2 = float(ring[(i + 1) % n][0]), float(ring[(i + 1) % n][1])
+        if ((y1 > y) != (y2 > y)):
+            intersect_x = (x2 - x1) * (y - y1) / (y2 - y1) + x1
+            if x < intersect_x:
+                inside = not inside
     return inside
 
 
-def _point_in_multipolygon(lat: float, lon: float, multipolygon: list[list[list[float]]]) -> bool:
-    """Check if point is in any polygon of a MultiPolygon."""
+def _point_in_polygon(lat: float, lon: float, polygon: list[list[float]] | list[list[list[float]]]) -> bool:
+    """Check if point is inside polygon exterior ring and outside all interior holes.
+
+    Accepts either a single linear ring [[lon, lat], ...] (legacy helper callers)
+    or a full GeoJSON Polygon coordinate list [exterior_ring, hole1, ...].
+    """
+    if not polygon:
+        return False
+    # Single linear ring: first element is [lon, lat] numeric pair
+    if isinstance(polygon[0][0], (int, float)):
+        return _point_in_ring(lat, lon, polygon)  # type: ignore[arg-type]
+    # GeoJSON polygon: [exterior_ring, interior_ring1, ...]
+    exterior = polygon[0]
+    if not _point_in_ring(lat, lon, exterior):  # type: ignore[arg-type]
+        return False
+    for hole in polygon[1:]:
+        if _point_in_ring(lat, lon, hole):  # type: ignore[arg-type]
+            return False
+    return True
+
+
+def _point_in_multipolygon(lat: float, lon: float, multipolygon: list[list[list[list[float]]]]) -> bool:
+    """Check if point is inside any polygon (respecting holes) of a MultiPolygon."""
     for polygon in multipolygon:
-        if _point_in_polygon(lat, lon, polygon[0]):  # exterior ring
+        if _point_in_polygon(lat, lon, polygon):
             return True
     return False
 
 
 def _jurisdiction_contains_point(org: dict[str, Any], lat: float | None, lon: float | None) -> bool:
-    """Check if lat/lon falls within organization's GeoJSON jurisdiction (Polygon/MultiPolygon)."""
+    """Check if lat/lon falls within organization's verified GeoJSON jurisdiction (Polygon/MultiPolygon)."""
     if lat is None or lon is None:
         return False
     jurisdiction = org.get("jurisdiction")
-    if not jurisdiction:
+    if not isinstance(jurisdiction, dict):
         return False
-    geom_type = jurisdiction.get("type", "").lower()
+    geom_type = str(jurisdiction.get("type", "")).lower()
     coords = jurisdiction.get("coordinates")
     if not coords:
         return False
     if geom_type == "polygon":
-        # coords = [exterior_ring, interior_ring1, ...]
-        return _point_in_polygon(lat, lon, coords[0])
+        return _point_in_polygon(lat, lon, coords)
     if geom_type == "multipolygon":
-        # coords = [[exterior_ring, interior1, ...], [exterior2, ...], ...]
         return _point_in_multipolygon(lat, lon, coords)
     return False
 
@@ -407,6 +474,55 @@ def _jurisdiction_matches(org: dict[str, Any], state: str | None, district: str 
     )
 
 
+def _incident_in_org_scope(org: dict[str, Any], incident: dict[str, Any]) -> bool:
+    """Check if an incident is routed to or falls inside an approved organization's scope."""
+    if not org or org.get("verification_status") != "verified":
+        return False
+    if incident.get("assigned_organization_id") == org.get("id"):
+        return True
+    loc = incident.get("location") or {}
+    lat = loc.get("latitude")
+    lon = loc.get("longitude")
+    has_polygon = bool(org.get("jurisdiction") and org.get("jurisdiction_verified", False))
+    if has_polygon:
+        if lat is not None and lon is not None and _jurisdiction_contains_point(org, float(lat), float(lon)):
+            return True
+        # When an org has a verified polygon boundary, do not auto-include out-of-polygon points.
+        return False
+    return _jurisdiction_matches(org, loc.get("state"), loc.get("district"))
+
+
+def find_matching_organizations(
+    latitude: float | None,
+    longitude: float | None,
+    state: str | None,
+    district: str | None,
+    *,
+    active_store=None,
+) -> list[dict[str, Any]]:
+    """Find verified organizations whose configured jurisdiction matches a point or state/district.
+
+    Prefers verified GeoJSON point-in-polygon matching. Never invents official boundaries or contacts.
+    """
+    target_store = active_store or store
+    verified_orgs = target_store.list_where("organizations", {"verification_status": "verified"}, limit=200)
+    polygon_matches: list[dict[str, Any]] = []
+    if latitude is not None and longitude is not None:
+        for org in verified_orgs:
+            if org.get("jurisdiction") and org.get("jurisdiction_verified", False):
+                if _jurisdiction_contains_point(org, float(latitude), float(longitude)):
+                    polygon_matches.append({"organization": org, "routing_method": "geojson_polygon"})
+    if polygon_matches:
+        return polygon_matches
+    fallback_matches: list[dict[str, Any]] = []
+    for org in verified_orgs:
+        if org.get("jurisdiction") and org.get("jurisdiction_verified", False):
+            continue
+        if _jurisdiction_matches(org, state, district):
+            fallback_matches.append({"organization": org, "routing_method": "state_district_metadata"})
+    return fallback_matches
+
+
 def _jurisdiction_matches_any(
     org: dict[str, Any],
     state: str | None,
@@ -414,21 +530,18 @@ def _jurisdiction_matches_any(
     latitude: float | None,
     longitude: float | None,
 ) -> bool:
-    """
-    Match jurisdiction by GeoJSON polygon first (if present), falling back to state+district.
-    Returns True only if incident falls within verified jurisdiction.
-    """
-    # Prefer GeoJSON polygon match if available
-    if latitude is not None and longitude is not None:
-        if _jurisdiction_contains_point(org, latitude, longitude):
-            return True
-    # Fallback to string match
+    """Match jurisdiction by verified GeoJSON polygon first, falling back to state+district if no polygon."""
+    if org.get("jurisdiction") and org.get("jurisdiction_verified", False):
+        if latitude is not None and longitude is not None:
+            return _jurisdiction_contains_point(org, latitude, longitude)
+        return False
     return _jurisdiction_matches(org, state, district)
 
 
 class JurisdictionGeojson(BaseModel):
     type: str
     coordinates: list
+    source_note: str | None = Field(default=None, max_length=500)
 
 
 @router.put("/organizations/{organization_id}/jurisdiction")
@@ -437,33 +550,43 @@ def set_organization_jurisdiction(
     payload: JurisdictionGeojson,
     user: dict[str, Any] = Depends(current_user),
 ):
-    """Configure an organization's verified jurisdiction as a GeoJSON Polygon or MultiPolygon.
+    """Configure an organization's jurisdiction as a validated GeoJSON Polygon or MultiPolygon.
 
-    Boundaries are supplied by an administrator and never invented by the platform.
+    Restricted to platform_admin (verified immediately) or the organization's government_admin
+    (recorded as unverified pending platform review unless already set by platform_admin).
+    Boundaries are always administrator-supplied and never invented by the platform.
     """
-    if user.get("role") != "platform_admin" and not (
-        user.get("role") in GOVERNMENT_ROLES and user.get("organization_id") == organization_id
-    ):
-        raise HTTPException(403, "Only a platform administrator or the organization can configure jurisdiction.")
+    is_platform_admin = user.get("role") == "platform_admin"
+    is_org_admin = user.get("role") == "government_admin" and user.get("organization_id") == organization_id
+    if not is_platform_admin and not is_org_admin:
+        raise HTTPException(403, "Only a platform administrator or this organization's administrator can configure jurisdiction.")
     try:
         org = store.get("organizations", organization_id)
         if not org or org.get("verification_status") != "verified":
             raise HTTPException(403, "A verified organization is required.")
-        if not isinstance(payload.type, str) or payload.type.lower() not in {"polygon", "multipolygon"}:
-            raise HTTPException(400, "Jurisdiction type must be 'Polygon' or 'MultiPolygon'.")
-        if not payload.coordinates:
-            raise HTTPException(400, "Jurisdiction coordinates are required.")
-        org["jurisdiction"] = {"type": payload.type, "coordinates": payload.coordinates}
+        normalized_geom = _validate_geojson_jurisdiction(payload.type, payload.coordinates)
+        now_iso = utcnow().isoformat()
+        org["jurisdiction"] = normalized_geom
+        org["jurisdiction_verified"] = bool(is_platform_admin)
+        org["jurisdiction_source_note"] = payload.source_note.strip() if payload.source_note else None
         org["jurisdiction_updated_by"] = user["id"]
-        org["jurisdiction_updated_at"] = utcnow().isoformat()
+        org["jurisdiction_updated_at"] = now_iso
         store.save("organizations", org)
         _audit(
             "organization_jurisdiction_set",
             actor_user_id=user["id"],
             target_id=organization_id,
-            geom_type=payload.type,
+            geom_type=normalized_geom["type"],
+            jurisdiction_verified=bool(is_platform_admin),
         )
-        return {"organization_id": organization_id, "jurisdiction_type": payload.type, "status": "configured"}
+        return {
+            "organization_id": organization_id,
+            "jurisdiction": normalized_geom,
+            "jurisdiction_type": normalized_geom["type"],
+            "jurisdiction_verified": bool(is_platform_admin),
+            "source_note": org["jurisdiction_source_note"],
+            "status": "configured",
+        }
     except HTTPException:
         raise
     except StorageUnavailable as exc:
@@ -1514,15 +1637,8 @@ def list_jurisdiction_incidents(
         if not org or org.get("verification_status") != "verified":
             raise HTTPException(403, "Verified organization membership is required.")
         if user["role"] == "government_admin":
-            org_state = (org.get("state") or "").strip()
-            org_district = (org.get("district") or "").strip()
-            if not org_state or not org_district:
-                return {"incidents": [], "count": 0}
-            items = store.list_where(
-                "incidents",
-                {"location.state": org_state, "location.district": org_district},
-                limit=200,
-            )
+            all_items = store.list("incidents", limit=500)
+            items = [inc for inc in all_items if _incident_in_org_scope(org, inc)]
         else:
             items = store.list_where(
                 "incidents",
@@ -1555,8 +1671,7 @@ def assign_jurisdiction_incident(
         incident = store.get("incidents", incident_id)
         if not incident:
             raise HTTPException(404, "Incident not found.")
-        loc = incident.get("location") or {}
-        if not _jurisdiction_matches(org, loc.get("state"), loc.get("district")):
+        if not _incident_in_org_scope(org, incident):
             raise HTTPException(403, "Incident is outside your organization's approved jurisdiction.")
         officer = store.get("government_officers", payload.officer_user_id)
         target_user = store.get("users", payload.officer_user_id)
@@ -1568,28 +1683,75 @@ def assign_jurisdiction_incident(
         ):
             raise HTTPException(404, "Active officer in your organization not found.")
         now_iso = utcnow().isoformat()
+        previous_state = (incident.get("state") or "submitted").lower()
+        new_state = "assigned" if previous_state in {"submitted", "under_review", "acknowledged"} else previous_state
+        note = payload.note.strip() if payload.note else None
         incident.update(
             {
                 "assigned_organization_id": org_id,
+                "assigned_organization_name": org.get("department_name"),
                 "assigned_user_id": payload.officer_user_id,
+                "assigned_officer_name": target_user.get("full_name"),
                 "assigned_by": user["id"],
                 "assigned_at": now_iso,
-                "assignment_note": payload.note.strip() if payload.note else None,
+                "assignment_note": note,
+                "state": new_state,
+                "updated_at": now_iso,
             }
         )
         store.save("incidents", incident)
+        store.save(
+            "incident_status_history",
+            {
+                "id": str(uuid.uuid4()),
+                "incident_id": incident_id,
+                "previous_status": previous_state,
+                "status": new_state,
+                "actor_user_id": user["id"],
+                "actor_role": user.get("role"),
+                "organization_id": org_id,
+                "organization_name": org.get("department_name"),
+                "assigned_user_id": payload.officer_user_id,
+                "comment": note or f"Assigned to {target_user.get('full_name') or 'officer'} ({target_user.get('role')}).",
+                "public_visible": True,
+                "evidence_refs": [],
+                "created_at": now_iso,
+            },
+        )
+        if incident.get("owner_user_id"):
+            store.save(
+                "notifications",
+                {
+                    "id": str(uuid.uuid4()),
+                    "user_id": incident["owner_user_id"],
+                    "event_type": "incident_assigned",
+                    "title": "Incident assigned to an officer",
+                    "message": (
+                        f"Your incident '{incident.get('title')}' has been assigned to an officer "
+                        f"at {org.get('department_name', 'the reviewing organization')}."
+                    ),
+                    "incident_id": incident_id,
+                    "report_id": None,
+                    "email_delivery_status": "skipped",
+                    "read_at": None,
+                    "created_at": now_iso,
+                },
+            )
         _audit(
             "incident_assigned",
             actor_user_id=user["id"],
             target_id=incident_id,
             organization_id=org_id,
             assigned_user_id=payload.officer_user_id,
+            previous_status=previous_state,
+            status=new_state,
         )
         return {
             "incident_id": incident_id,
             "assigned_organization_id": org_id,
             "assigned_user_id": payload.officer_user_id,
             "assigned_at": now_iso,
+            "state": new_state,
         }
     except HTTPException:
         raise
@@ -1639,6 +1801,122 @@ def suspend_user(
         raise _db_error(exc) from exc
 
 
+class OfficerUpdate(BaseModel):
+    role: str | None = None
+    state: str | None = Field(default=None, min_length=1, max_length=100)
+    district: str | None = Field(default=None, min_length=1, max_length=100)
+    assigned_jurisdiction_note: str | None = Field(default=None, max_length=300)
+
+
+@router.patch("/organizations/{organization_id}/officers/{officer_user_id}")
+def update_officer(
+    organization_id: str,
+    officer_user_id: str,
+    payload: OfficerUpdate,
+    user: dict[str, Any] = Depends(require_roles("government_admin", "platform_admin")),
+):
+    if user.get("role") == "government_admin" and user.get("organization_id") != organization_id:
+        raise HTTPException(403, "Organization membership required.")
+    try:
+        org = store.get("organizations", organization_id)
+        if not org or org.get("verification_status") != "verified":
+            raise HTTPException(403, "A verified organization is required.")
+        officer = store.get("government_officers", officer_user_id)
+        target = store.get("users", officer_user_id)
+        if not officer or officer.get("organization_id") != organization_id or not target:
+            raise HTTPException(404, "Organization officer not found.")
+        if payload.role is not None:
+            if payload.role not in OFFICER_ROLES:
+                raise HTTPException(422, "Unsupported officer role.")
+            if target.get("role") == "government_admin" and user.get("role") != "platform_admin":
+                raise HTTPException(403, "Only a platform administrator can change an organization administrator role.")
+            officer["role"] = payload.role
+            target["role"] = payload.role
+        if payload.state is not None or payload.district is not None:
+            next_state = (payload.state if payload.state is not None else officer.get("state") or "").strip()
+            next_district = (payload.district if payload.district is not None else officer.get("district") or "").strip()
+            if not _jurisdiction_matches(org, next_state, next_district):
+                raise HTTPException(403, "Officer jurisdiction must stay within the organization's approved jurisdiction.")
+            officer["state"] = next_state
+            officer["district"] = next_district
+            target["state"] = next_state
+            target["district"] = next_district
+        if payload.assigned_jurisdiction_note is not None:
+            officer["assigned_jurisdiction_note"] = payload.assigned_jurisdiction_note.strip()
+        now_iso = utcnow().isoformat()
+        officer["updated_at"] = now_iso
+        officer["updated_by"] = user["id"]
+        store.save("government_officers", officer)
+        store.save("users", target)
+        _audit(
+            "officer_updated",
+            actor_user_id=user["id"],
+            target_id=officer_user_id,
+            organization_id=organization_id,
+            role=officer.get("role"),
+        )
+        return {"id": officer_user_id, "role": officer.get("role"), "state": officer.get("state"), "district": officer.get("district"), "status": officer.get("status")}
+    except HTTPException:
+        raise
+    except StorageUnavailable as exc:
+        raise _db_error(exc) from exc
+
+
+@router.post("/organizations/{organization_id}/officers/{officer_user_id}/activate")
+def reactivate_officer(
+    organization_id: str,
+    officer_user_id: str,
+    user: dict[str, Any] = Depends(require_roles("government_admin", "platform_admin")),
+):
+    if user.get("role") == "government_admin" and user.get("organization_id") != organization_id:
+        raise HTTPException(403, "Organization membership required.")
+    try:
+        org = store.get("organizations", organization_id)
+        if not org or org.get("verification_status") != "verified":
+            raise HTTPException(403, "A verified organization is required.")
+        officer = store.get("government_officers", officer_user_id)
+        target = store.get("users", officer_user_id)
+        if not officer or officer.get("organization_id") != organization_id or not target:
+            raise HTTPException(404, "Organization officer not found.")
+        if target.get("status") != "suspended":
+            raise HTTPException(409, f"Only suspended accounts can be reactivated (current status: {target.get('status')}).")
+        if not target.get("email_verified") or target.get("previous_status") == "pending_invitation":
+            raise HTTPException(409, "Account must complete invitation activation before it can be reactivated.")
+        if not target.get("password_hash") and officer.get("status") != "suspended":
+            raise HTTPException(409, "Account must complete invitation activation before it can be reactivated.")
+        now_iso = utcnow().isoformat()
+        officer.update(
+            {
+                "status": "active",
+                "account_status": "active",
+                "reactivated_by": user["id"],
+                "reactivated_at": now_iso,
+            }
+        )
+        target.update(
+            {
+                "status": "active",
+                "account_status": "active",
+                "previous_status": "suspended",
+                "reactivated_by": user["id"],
+                "reactivated_at": now_iso,
+            }
+        )
+        store.save("government_officers", officer)
+        store.save("users", target)
+        _audit(
+            "officer_reactivated",
+            actor_user_id=user["id"],
+            target_id=officer_user_id,
+            organization_id=organization_id,
+        )
+        return {"id": officer_user_id, "status": "active", "account_status": "active"}
+    except HTTPException:
+        raise
+    except StorageUnavailable as exc:
+        raise _db_error(exc) from exc
+
+
 @router.post("/organizations/{organization_id}/officers/{officer_user_id}/suspend")
 def suspend_officer(
     organization_id: str,
@@ -1661,15 +1939,31 @@ def suspend_officer(
         if target.get("role") == "government_admin":
             raise HTTPException(403, "Only a platform administrator can suspend an organization administrator.")
         now_iso = utcnow().isoformat()
+        prior_status = (
+            target.get("previous_status")
+            if target.get("status") == "suspended"
+            else target.get("status")
+        )
         officer.update(
             {
                 "status": "suspended",
+                "account_status": "suspended",
+                "previous_status": prior_status,
                 "suspension_reason": payload.reason.strip(),
                 "suspended_by": user["id"],
                 "suspended_at": now_iso,
             }
         )
-        target.update({"status": "suspended", "suspension_reason": payload.reason.strip()})
+        target.update(
+            {
+                "status": "suspended",
+                "account_status": "suspended",
+                "previous_status": prior_status,
+                "suspension_reason": payload.reason.strip(),
+                "suspended_by": user["id"],
+                "suspended_at": now_iso,
+            }
+        )
         store.save("government_officers", officer)
         store.save("users", target)
         revoked_count = revoke_user_sessions(officer_user_id, active_store=store)
@@ -1681,7 +1975,12 @@ def suspend_officer(
             reason=payload.reason.strip(),
             sessions_revoked=revoked_count,
         )
-        return {"id": officer_user_id, "status": "suspended", "sessions_revoked": revoked_count}
+        return {
+            "id": officer_user_id,
+            "status": "suspended",
+            "account_status": "suspended",
+            "sessions_revoked": revoked_count,
+        }
     except HTTPException:
         raise
     except StorageUnavailable as exc:
